@@ -1,0 +1,15 @@
+# HTool AI - dipendenze Python
+#
+# Leggera, consigliata per la diagnostica hardware (comando doctor):
+psutil>=5.9
+
+# ---------------------------------------------------------------------------
+# OPZIONALI E PESANTI - backend AI su GPU NVIDIA (diversi GB, richiede CUDA).
+# Decommenta solo se 'python htool_ai.py doctor' conferma che la tua
+# macchina e' adatta. Su CPU-only usa invece llama.cpp con modelli GGUF.
+# ---------------------------------------------------------------------------
+# unsloth>=2024.10
+# transformers>=4.44
+# torch>=2.4
+# accelerate>=0.34
+# bitsandbytes>=0.43
