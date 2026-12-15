@@ -1,0 +1,33 @@
+# Build
+/build/
+/build-web/
+*.o
+*.obj
+*.exe
+htool
+htool.html
+htool.js
+htool.wasm
+
+# Mod e modelli locali (contenuti utente, non versionare)
+mod/
+*.scs
+*.zip
+models/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Modelli AI locali
+*.gguf
+*.safetensors
+models-ai/
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
