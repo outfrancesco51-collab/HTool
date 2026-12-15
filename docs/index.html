@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>HTool — ETS2 Modding Toolkit</title>
+<meta name="description" content="HTool: visualizzatore 3D SDL3, mappa europea, scanner mod e assistente AI per lo sviluppo di mod Euro Truck Simulator 2.">
+<style>
+  :root{
+    --bg:#0a0a0b; --bg2:#111113; --card:#161618; --line:#2a2a2e;
+    --fg:#f5f5f7; --muted:#a1a1aa; --accent:#f5f5f7; --radius:14px;
+  }
+  *{margin:0;padding:0;box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{background:var(--bg);color:var(--fg);
+       font-family:-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+       line-height:1.6}
+  a{color:var(--fg)}
+  .wrap{max-width:1080px;margin:0 auto;padding:0 24px}
+
+  header{position:sticky;top:0;z-index:10;background:rgba(10,10,11,.88);
+         backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+  nav{display:flex;align-items:center;gap:28px;height:64px}
+  .logo{font-weight:800;font-size:22px;letter-spacing:.5px}
+  .logo span{background:var(--fg);color:#000;padding:1px 8px;border-radius:6px}
+  nav .links{display:flex;gap:22px;margin-left:auto}
+  nav .links a{color:var(--muted);text-decoration:none;font-size:15px}
+  nav .links a:hover{color:var(--fg)}
+  @media(max-width:720px){nav .links{display:none}}
+
+  .hero{padding:96px 0 72px;text-align:center;
+        background:radial-gradient(720px 340px at 50% -60px,#26262b 0%,var(--bg) 70%)}
+  .badge{display:inline-block;border:1px solid var(--line);border-radius:999px;
+         padding:4px 14px;font-size:13px;color:var(--muted);margin-bottom:22px}
+  h1{font-size:clamp(40px,7vw,72px);line-height:1.05;letter-spacing:-1.5px}
+  h1 .inv{background:var(--fg);color:#000;padding:0 14px;border-radius:10px}
+  .hero p{max-width:680px;margin:24px auto 36px;color:var(--muted);font-size:19px}
+  .cta{display:flex;gap:14px;justify-content:center;flex-wrap:wrap}
+  .btn{display:inline-block;padding:13px 28px;border-radius:999px;
+       text-decoration:none;font-weight:600;font-size:16px;border:1px solid var(--fg)}
+  .btn.primary{background:var(--fg);color:#000}
+  .btn.ghost{background:transparent;color:var(--fg)}
+  .btn:hover{opacity:.85}
+
+  section{padding:72px 0}
+  section.alt{background:var(--bg2);border-top:1px solid var(--line);
+              border-bottom:1px solid var(--line)}
+  h2{font-size:34px;letter-spacing:-.5px;margin-bottom:12px}
+  .sub{color:var(--muted);max-width:720px;margin-bottom:40px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:18px}
+  .card{background:var(--card);border:1px solid var(--line);
+        border-radius:var(--radius);padding:26px}
+  .card h3{font-size:19px;margin-bottom:10px}
+  .card p{color:var(--muted);font-size:15px}
+  .card .tag{display:inline-block;font-size:12px;border:1px solid var(--line);
+             border-radius:999px;padding:2px 10px;color:var(--muted);margin-bottom:14px}
+
+  .tabs{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px}
+  .tab{background:transparent;color:var(--muted);border:1px solid var(--line);
+       border-radius:999px;padding:8px 20px;font-size:15px;cursor:pointer}
+  .tab.active{background:var(--fg);color:#000;border-color:var(--fg);font-weight:600}
+  pre{background:#000;border:1px solid var(--line);border-radius:var(--radius);
+      padding:22px;overflow-x:auto;font-size:14px;line-height:1.7;color:#e4e4e7}
+  .panel{display:none}.panel.active{display:block}
+
+  table{width:100%;border-collapse:collapse;font-size:15px}
+  th,td{text-align:left;padding:12px 14px;border-bottom:1px solid var(--line)}
+  th{color:var(--muted);font-weight:600}
+  .ok{font-weight:700}.wip{color:var(--muted)}
+
+  details{background:var(--card);border:1px solid var(--line);
+          border-radius:var(--radius);padding:18px 22px;margin-bottom:12px}
+  summary{cursor:pointer;font-weight:600}
+  details p{color:var(--muted);margin-top:10px;font-size:15px}
+
+  .note{border:1px solid var(--line);border-left:4px solid var(--fg);
+        border-radius:8px;padding:16px 20px;color:var(--muted);font-size:15px}
+  footer{border-top:1px solid var(--line);padding:40px 0;color:var(--muted);
+         font-size:14px;text-align:center}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap">
+    <nav>
+      <div class="logo"><span>H</span>Tool</div>
+      <div class="links">
+        <a href="#feature">Funzionalità</a>
+        <a href="#download">Download &amp; Build</a>
+        <a href="#ai">Assistente AI</a>
+        <a href="#roadmap">Roadmap</a>
+        <a href="#faq">FAQ</a>
+      </div>
+    </nav>
+  </div>
+</header>
+
+<div class="hero">
+  <div class="wrap">
+    <div class="badge">Open source · C + SDL3 · Python AI · v0.1</div>
+    <h1>Il toolkit per le tue<br>mod <span class="inv">ETS2</span></h1>
+    <p>Visualizzatore 3D per i modelli esportati, mappa europea con rotte e
+       distanze reali, scanner di archivi mod e un assistente AI che ti aiuta
+       a scrivere file <code>.sii</code> senza impazzire.</p>
+    <div class="cta">
+      <a class="btn primary" href="#download">Scarica / Compila</a>
+      <a class="btn ghost" href="#feature">Scopri le funzionalità</a>
+    </div>
+  </div>
+</div>
+
+<section id="feature">
+  <div class="wrap">
+    <h2>Funzionalità</h2>
+    <p class="sub">Tre strumenti in un'unica applicazione leggera, più
+       l'assistente AI. Tutto quello che vedi qui funziona davvero nella v0.1.</p>
+    <div class="grid">
+      <div class="card">
+        <span class="tag">Viewer 3D</span>
+        <h3>🚛 Modelli veicoli</h3>
+        <p>Carica i modelli OBJ esportati da Blender / SCS Blender Tools con
+           drag &amp; drop. Camera orbitale, shading piatto, wireframe e
+           griglia di riferimento, rendering software su SDL3.</p>
+      </div>
+      <div class="card">
+        <span class="tag">Mappa</span>
+        <h3>🗺️ Europa interattiva</h3>
+        <p>16 città reali da Berlino a Milano, da Parigi a Varsavia, con rotte
+           principali, zoom, pan e calcolo delle distanze partenza →
+           destinazione con tempo di guida stimato.</p>
+      </div>
+      <div class="card">
+        <span class="tag">Scanner mod</span>
+        <h3>📦 Archivi .scs</h3>
+        <p>Ispeziona il contenuto degli archivi mod in formato ZIP e scansiona
+           la cartella <code>mod/</code>. Gli archivi hash dei DLC ufficiali
+           vengono riconosciuti e segnalati, senza crash.</p>
+      </div>
+      <div class="card">
+        <span class="tag">AI</span>
+        <h3>🤖 Assistente modding</h3>
+        <p>Diagnostica hardware con scelta automatica della quantizzazione,
+           spiegazione di file <code>.sii/.def</code> e generazione di bozze
+           da descrizioni in italiano, con Unsloth + Qwen quantizzato.</p>
+      </div>
+    </div>
+    <div class="note" style="margin-top:28px">
+      <strong>Trasparenza:</strong> i formati proprietari ETS2 (PMD/PMG,
+      settori mappa, archivi .scs hash) non sono ancora supportati
+      nativamente. HTool lavora sui formati di scambio reali dei modder
+      (OBJ, ZIP, .sii) e la roadmap spiega i prossimi passi.
+    </div>
+  </div>
+</section>
+
+<section id="download" class="alt">
+  <div class="wrap">
+    <h2>Download &amp; Build</h2>
+    <p class="sub">Build automatiche per Linux, Windows e Web a ogni push
+       tramite GitHub Actions, oppure compila dai sorgenti in un minuto.</p>
+    <div class="tabs" role="tablist">
+      <button class="tab active" data-panel="p-linux">🐧 Linux</button>
+      <button class="tab" data-panel="p-windows">🪟 Windows</button>
+      <button class="tab" data-panel="p-web">🌐 Web</button>
+      <button class="tab" data-panel="p-ai">🤖 Modulo AI</button>
+    </div>
+    <div class="panel active" id="p-linux">
+<pre>sudo apt install build-essential cmake libsdl3-dev
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+./build/htool modello.obj</pre>
+    </div>
+    <div class="panel" id="p-windows">
+<pre># Con vcpkg (sdl3) oppure MSYS2/MinGW
+cmake -B build -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+cmake --build build --config Release
+.\build\Release\htool.exe</pre>
+    </div>
+    <div class="panel" id="p-web">
+<pre>emcmake cmake -B build-web -DCMAKE_BUILD_TYPE=Release
+cmake --build build-web
+# servi build-web/ con un server statico e apri htool.html</pre>
+    </div>
+    <div class="panel" id="p-ai">
+<pre>cd python
+pip install -r requirements.txt
+python htool_ai.py doctor     # diagnostica hardware + quantizzazione
+python htool_ai.py chat       # assistente modding ETS2</pre>
+    </div>
+  </div>
+</section>
+
+<section id="ai">
+  <div class="wrap">
+    <h2>Assistente AI su misura per la tua macchina</h2>
+    <p class="sub">Niente download a sorpresa: HTool rileva RAM, CPU, GPU e
+       spazio su SSD e consiglia la quantizzazione giusta prima di scaricare
+       qualsiasi modello.</p>
+    <table>
+      <tr><th>Hardware</th><th>Quantizzazione</th><th>Backend</th></tr>
+      <tr><td>GPU ≥ 24 GB VRAM</td><td>fp16 / 8bit</td><td>Unsloth + Qwen</td></tr>
+      <tr><td>GPU 12–16 GB VRAM</td><td>8bit</td><td>Unsloth + Qwen</td></tr>
+      <tr><td>GPU 6–8 GB VRAM</td><td>4bit (NF4)</td><td>Unsloth + Qwen</td></tr>
+      <tr><td>Solo CPU, ≥ 16 GB RAM</td><td>GGUF Q4/Q5</td><td>llama.cpp</td></tr>
+    </table>
+    <p class="sub" style="margin-top:22px">Modello predefinito
+       <code>Qwen/Qwen3-8B</code>, sostituibile con <code>--model</code> o
+       variabile <code>HTOOL_MODEL</code> (anche varianti quantizzate
+       personalizzate, se le hai sul tuo sistema).</p>
+  </div>
+</section>
+
+<section id="roadmap" class="alt">
+  <div class="wrap">
+    <h2>Roadmap</h2>
+    <p class="sub">Per gradi, senza promesse impossibili: i formati SCS
+       richiedono reverse engineering serio.</p>
+    <table>
+      <tr><th>Funzionalità</th><th>Stato</th></tr>
+      <tr><td>Viewer OBJ, camera orbitale, shading</td><td class="ok">✅ Fatto</td></tr>
+      <tr><td>Mappa città/rotte con distanze reali</td><td class="ok">✅ Fatto</td></tr>
+      <tr><td>Scanner archivi .scs ZIP-based</td><td class="ok">✅ Fatto</td></tr>
+      <tr><td>Assistente AI + diagnostica hardware</td><td class="ok">✅ Fatto</td></tr>
+      <tr><td>Parser .sii strutturato con validazione</td><td class="wip">🔜 Prossimo</td></tr>
+      <tr><td>Archivi .scs hash in sola lettura</td><td class="wip">🔜 Pianificato</td></tr>
+      <tr><td>Parser PMD/PMG (modelli nativi)</td><td class="wip">🔜 Pianificato</td></tr>
+      <tr><td>Texture DDS/TOBJ e materiali .mat</td><td class="wip">🔜 Pianificato</td></tr>
+      <tr><td>Settori mappa reali (.base/.aux)</td><td class="wip">🔜 Lungo termine</td></tr>
+    </table>
+  </div>
+</section>
+
+<section id="faq">
+  <div class="wrap">
+    <h2>Domande frequenti</h2>
+    <p class="sub"></p>
+    <details>
+      <summary>HTool apre i modelli PMD/PMG originali del gioco?</summary>
+      <p>Non ancora. Oggi visualizza i modelli OBJ esportati dai tool di
+         modding (Blender + SCS Blender Tools). Il parser PMD/PMG è in
+         roadmap e richiede reverse engineering dei formati proprietari.</p>
+    </details>
+    <details>
+      <summary>La mappa è quella vera di ETS2?</summary>
+      <p>È una mappa schematica con città e coordinate reali e distanze
+         calcolate correttamente. I settori mappa del gioco (.base/.aux)
+         sono in roadmap a lungo termine.</p>
+    </details>
+    <details>
+      <summary>Serve una GPU per l'assistente AI?</summary>
+      <p>Per Unsloth sì (CUDA). Senza GPU, il comando <code>doctor</code> ti
+         indirizza a llama.cpp con un modello GGUF quantizzato su CPU.
+         Nessun modello viene scaricato senza la tua conferma.</p>
+    </details>
+    <details>
+      <summary>HTool è ufficiale SCS Software?</summary>
+      <p>No. È un progetto indipendente della community, non affiliato a
+         SCS Software. Euro Truck Simulator 2 è un marchio di SCS Software.</p>
+    </details>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    HTool — progetto open source con licenza MIT.<br>
+    Non affiliato a SCS Software. Fatto con C, SDL3 e Python.
+  </div>
+</footer>
+
+<script>
+  document.querySelectorAll('.tab').forEach(function (tab) {
+    tab.addEventListener('click', function () {
+      document.querySelectorAll('.tab').forEach(function (t) {
+        t.classList.remove('active');
+      });
+      document.querySelectorAll('.panel').forEach(function (p) {
+        p.classList.remove('active');
+      });
+      tab.classList.add('active');
+      document.getElementById(tab.dataset.panel).classList.add('active');
+    });
+  });
+</script>
+</body>
+</html>
