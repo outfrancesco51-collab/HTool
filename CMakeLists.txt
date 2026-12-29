@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(HTool VERSION 0.1.0 LANGUAGES C)
+project(HTool VERSION 1.0.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -28,7 +28,24 @@ if(NOT SDL3_FOUND)
     FetchContent_MakeAvailable(SDL3)
 endif()
 
-add_executable(htool src/main.c)
+add_executable(htool src/main.c src/gl3d.c src/tools.c)
+
+# OpenGL 3.3 core via SDL3 window/context (declared backend, not SDL_GPU)
+if(WIN32)
+    target_link_libraries(htool PRIVATE opengl32)
+elseif(APPLE)
+    target_link_libraries(htool PRIVATE "-framework OpenGL")
+elseif(NOT EMSCRIPTEN)
+    # All GL entry points are loaded via SDL_GL_GetProcAddress, so no GL
+    # headers/dev package are required; link libGL only when available.
+    find_package(OpenGL QUIET)
+    if(OpenGL_FOUND)
+        target_link_libraries(htool PRIVATE OpenGL::GL)
+    endif()
+endif()
+
+enable_testing()
+add_test(NAME htool-selftest COMMAND htool --selftest)
 
 target_compile_options(htool PRIVATE
     $<$<C_COMPILER_ID:GNU,Clang>:-Wall -Wextra>

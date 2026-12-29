@@ -1,116 +1,61 @@
 /*
- * HTool - ETS2 Modding Toolkit (v0.1)
+ * HTool - ETS2 Modding Toolkit v1.0
+ * Real 3D in SDL3 + OpenGL 3.3 core (declared: not SDL_GPU), procedural
+ * truck + workshop, 3D Europe map visualizer, mod manager, ETS2 tools
+ * suite, paintjob editor. No proprietary SCS assets: everything original.
+ * PMD/PMG, map sectors and hashed .scs remain unsupported (see README).
  *
- * Applicazione SDL3 in un unico file:
- *   [1] Viewer 3D  - modelli OBJ esportati dai tool di modding (Blender/SCS
- *                    Blender Tools), camera orbitale, shading piatto software
- *   [2] Mappa      - citta' europee reali, rotte, distanze haversine
- *   [3] Mod        - scanner archivi .scs/.zip (formato ZIP) e cartella mod/
- *
- * Onesta' tecnica: PMD/PMG, settori mappa .base/.aux e archivi .scs "hash"
- * dei DLC ufficiali NON sono supportati in questa versione (vedi roadmap nel
- * README). Gli archivi non-ZIP vengono segnalati senza crash.
- *
- * Uso: htool [modello.obj | archivio.scs]
- * Drag & drop di file .obj/.scs/.zip supportato.
+ * Uso: htool [modello.obj|archivio.scs] [--selftest]
+ *      htool --screenshot-dir DIR   (QA: renderizza ogni vista e salva PNG)
  */
 #include <SDL3/SDL.h>
+#include "gl3d.h"
+#include "tools.h"
 
 #include <ctype.h>
 #include <math.h>
 #include <stdbool.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef __EMSCRIPTEN__
-#include <emscripten/emscripten.h>
-#endif
-
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
 
-#define WINDOW_W 1280
-#define WINDOW_H 720
-#define TOPBAR_H 44
+#define WINDOW_W 1600
+#define WINDOW_H 900
+#define TOPBAR_H 52
 #define MAX_ARCHIVE_ENTRIES 4096
 #define MAX_MOD_FILES 256
+#define PAINT_W 512
+#define PAINT_H 256
 
-/* ------------------------------------------------------------------ */
-/* Tipi base                                                           */
-/* ------------------------------------------------------------------ */
-typedef struct {
-    float x, y, z;
-} Vec3;
+typedef enum { MODE_VIEWER, MODE_MAP, MODE_MOD, MODE_TOOLS, MODE_PAINT } Mode;
 
-typedef struct {
-    int v[3];          /* indici vertice */
-    SDL_Color color;   /* colore base della faccia */
-} Triangle;
-
-typedef struct {
-    Vec3 *verts;
-    int vert_count, vert_cap;
-    Triangle *tris;
-    int tri_count, tri_cap;
-    Vec3 center;
-    float radius;
-    char name[256];
-    bool loaded;       /* true se da file OBJ, false se demo procedurale */
-} Model;
-
-typedef enum {
-    MODE_VIEWER = 0,
-    MODE_MAP,
-    MODE_MOD
-} Mode;
-
-typedef struct {
-    const char *name;
-    const char *country;
-    double lat, lon;
-} City;
-
-/* Citta' reali (coordinate geografiche approssimate del centro). */
-static const City kCities[] = {
-    { "Berlino",    "Germania",   52.520, 13.405 },
-    { "Milano",     "Italia",     45.464,  9.190 },
-    { "Monaco",     "Germania",   48.137, 11.575 },
-    { "Vienna",     "Austria",    48.208, 16.374 },
-    { "Praga",      "Cechia",     50.075, 14.438 },
-    { "Parigi",     "Francia",    48.857,  2.352 },
-    { "Amsterdam",  "Paesi Bassi",52.368,  4.904 },
-    { "Varsavia",   "Polonia",    52.230, 21.011 },
-    { "Roma",       "Italia",     41.903, 12.496 },
-    { "Madrid",     "Spagna",     40.417, -3.704 },
-    { "Amburgo",    "Germania",   53.551,  9.993 },
-    { "Zurigo",     "Svizzera",   47.376,  8.542 },
-    { "Budapest",   "Ungheria",   47.498, 19.040 },
-    { "Bruxelles",  "Belgio",     50.847,  4.357 },
-    { "Copenaghen", "Danimarca",  55.676, 12.568 },
-    { "Lione",      "Francia",    45.764,  4.836 },
+static const MapCity kCities[] = {
+    {"Berlino","Germania",52.520,13.405},{"Milano","Italia",45.464,9.190},
+    {"Monaco","Germania",48.137,11.575},{"Vienna","Austria",48.208,16.374},
+    {"Praga","Cechia",50.075,14.438},{"Parigi","Francia",48.857,2.352},
+    {"Amsterdam","Paesi Bassi",52.368,4.904},{"Varsavia","Polonia",52.230,21.011},
+    {"Roma","Italia",41.903,12.496},{"Madrid","Spagna",40.417,-3.704},
+    {"Amburgo","Germania",53.551,9.993},{"Zurigo","Svizzera",47.376,8.542},
+    {"Budapest","Ungheria",47.498,19.040},{"Bruxelles","Belgio",50.847,4.357},
+    {"Copenaghen","Danimarca",55.676,12.568},{"Lione","Francia",45.764,4.836},
+    {"Napoli","Italia",40.852,14.268},{"Torino","Italia",45.070,7.687},
+    {"Venezia","Italia",45.440,12.315},{"Stoccarda","Germania",48.775,9.182},
 };
-#define CITY_COUNT ((int)(sizeof(kCities) / sizeof(kCities[0])))
-
-/* Rotte principali (indici in kCities): rete schematica, non la mappa ETS2. */
+#define CITY_COUNT ((int)(sizeof(kCities)/sizeof(kCities[0])))
 static const int kRoutes[][2] = {
-    { 0, 2 }, { 0, 4 }, { 0, 7 }, { 0, 10 }, { 0, 14 }, { 0, 6 },
-    { 1, 2 }, { 1, 11 }, { 1, 15 }, { 1, 8 },
-    { 2, 3 }, { 2, 4 }, { 2, 11 },
-    { 3, 4 }, { 3, 12 },
-    { 4, 7 }, { 4, 12 },
-    { 5, 6 }, { 5, 13 }, { 5, 15 }, { 5, 9 },
-    { 6, 13 }, { 6, 10 },
-    { 10, 14 }, { 15, 9 }, { 15, 11 },
-};
-#define ROUTE_COUNT ((int)(sizeof(kRoutes) / sizeof(kRoutes[0])))
+    {0,2},{0,4},{0,7},{0,10},{0,14},{0,6},{1,2},{1,11},{1,15},{1,8},
+    {1,17},{1,18},{2,3},{2,4},{2,11},{2,19},{3,4},{3,12},{4,7},{4,12},
+    {5,6},{5,13},{5,15},{5,9},{6,13},{6,10},{8,16},{10,14},{15,9},{15,11},
+    {17,19},{18,3},{16,8},{5,17}};
+#define ROUTE_COUNT ((int)(sizeof(kRoutes)/sizeof(kRoutes[0])))
 
-typedef struct {
-    char name[512];
-    uint32_t size;
-} ArchiveEntry;
+typedef struct { char name[512]; uint32_t size; } ArchiveEntry;
 
 typedef struct {
     SDL_Window *window;
@@ -118,1024 +63,1232 @@ typedef struct {
     bool running;
     Mode mode;
     bool show_help;
-
-    /* Viewer 3D */
-    Model model;
-    float yaw, pitch, distance;
-    bool dragging;
-    bool wireframe;
-    float last_mouse_x, last_mouse_y;
-
-    /* Mappa */
-    float map_scale;          /* pixel per grado */
-    float map_pan_x, map_pan_y;
-    int city_from, city_to;   /* -1 = non selezionata */
-    bool map_dragging;
-
-    /* Mod */
+    float time_s;
+    /* 3D scene / configurator */
+    SceneParams scene;
+    CameraParams cam;
+    float drive_speed;
+    bool keys[512];
+    /* OBJ model */
+    float *obj_verts; int obj_vert_count, obj_vert_cap;
+    int *obj_tris; int obj_tri_count, obj_tri_cap;
+    float obj_center[3], obj_radius;
+    char obj_name[256];
+    /* map */
+    MapParams map;
+    int city_from, city_to;
+    double fuel_price, consumption, cargo_tonnes;
+    /* mods */
     ArchiveEntry entries[MAX_ARCHIVE_ENTRIES];
     int entry_count;
-    char archive_name[512];
-    char archive_status[256];
+    char archive_name[512], archive_status[256], archive_path[1024];
     int mod_scroll;
-    char mod_files[MAX_MOD_FILES][256];
-    int mod_file_count;
-
-    char status[256];
+    ModEntry mods[MAX_MOD_FILES];
+    int mod_count, mod_selected;
+    char conflicts[4096];
+    /* tools */
+    Telemetry telemetry;
+    CargoJob jobs[10];
+    int job_count, job_selected;
+    SaveInfo save_info;
+    SoundInfo sound_info;
+    int bench_selected;
+    char search[128];
+    bool search_active;
+    /* paint */
+    unsigned char paint[PAINT_W * PAINT_H * 4];
+    float paint_color[3];
+    int brush;
+    bool painting;
+    /* ui */
+    char status[512];
+    float mouse_x, mouse_y;
+    bool dragging;
+    float last_mx, last_my;
+    int theme; /* 0 Noir, 1 Paper */
 } App;
 
-/* ------------------------------------------------------------------ */
-/* Utility                                                             */
-/* ------------------------------------------------------------------ */
-static float clampf(float v, float lo, float hi)
+static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
+static bool suffix_ci(const char *p, const char *s)
 {
-    return v < lo ? lo : (v > hi ? hi : v);
-}
-
-static bool has_suffix_ci(const char *path, const char *suffix)
-{
-    size_t lp = strlen(path), ls = strlen(suffix);
+    size_t lp = strlen(p), ls = strlen(s);
     if (lp < ls) return false;
-    const char *tail = path + lp - ls;
-    for (size_t i = 0; i < ls; i++) {
-        if (tolower((unsigned char)tail[i]) != tolower((unsigned char)suffix[i]))
-            return false;
-    }
+    for (size_t i = 0; i < ls; i++)
+        if (tolower((unsigned char)p[lp-ls+i]) != tolower((unsigned char)s[i])) return false;
     return true;
 }
-
-static const char *base_name(const char *path)
+static const char *base_name(const char *p)
 {
-    const char *slash = strrchr(path, '/');
-    const char *back = strrchr(path, '\\');
-    const char *p = slash > back ? slash : back;
-    return p ? p + 1 : path;
+    const char *a = strrchr(p, '/'), *b = strrchr(p, '\\');
+    const char *s = a > b ? a : b;
+    return s ? s + 1 : p;
+}
+static double haversine_km(double la1, double lo1, double la2, double lo2)
+{
+    double dla = (la2-la1)*M_PI/180, dlo = (lo2-lo1)*M_PI/180;
+    double a = sin(dla/2)*sin(dla/2) +
+               cos(la1*M_PI/180)*cos(la2*M_PI/180)*sin(dlo/2)*sin(dlo/2);
+    return 6371.0 * 2 * atan2(sqrt(a), sqrt(1-a));
 }
 
-static Vec3 vec_sub(Vec3 a, Vec3 b) { return (Vec3){ a.x - b.x, a.y - b.y, a.z - b.z }; }
-static Vec3 vec_cross(Vec3 a, Vec3 b)
-{
-    return (Vec3){ a.y * b.z - a.z * b.y,
-                   a.z * b.x - a.x * b.z,
-                   a.x * b.y - a.y * b.x };
-}
-static float vec_len(Vec3 a) { return sqrtf(a.x * a.x + a.y * a.y + a.z * a.z); }
-static Vec3 vec_norm(Vec3 a)
-{
-    float l = vec_len(a);
-    if (l < 1e-8f) return (Vec3){ 0, 1, 0 };
-    return (Vec3){ a.x / l, a.y / l, a.z / l };
-}
-
-/* ------------------------------------------------------------------ */
-/* Modello: gestione dinamica                                          */
-/* ------------------------------------------------------------------ */
-static void model_clear(Model *m)
-{
-    free(m->verts);
-    free(m->tris);
-    memset(m, 0, sizeof(*m));
-    m->radius = 1.0f;
-}
-
-static int model_add_vert(Model *m, Vec3 v)
-{
-    if (m->vert_count >= m->vert_cap) {
-        int cap = m->vert_cap ? m->vert_cap * 2 : 1024;
-        Vec3 *nv = realloc(m->verts, (size_t)cap * sizeof(Vec3));
-        if (!nv) return -1;
-        m->verts = nv;
-        m->vert_cap = cap;
-    }
-    m->verts[m->vert_count] = v;
-    return m->vert_count++;
-}
-
-static void model_add_tri(Model *m, int a, int b, int c, SDL_Color color)
-{
-    if (a < 0 || b < 0 || c < 0) return;
-    if (m->tri_count >= m->tri_cap) {
-        int cap = m->tri_cap ? m->tri_cap * 2 : 1024;
-        Triangle *nt = realloc(m->tris, (size_t)cap * sizeof(Triangle));
-        if (!nt) return;
-        m->tris = nt;
-        m->tri_cap = cap;
-    }
-    m->tris[m->tri_count].v[0] = a;
-    m->tris[m->tri_count].v[1] = b;
-    m->tris[m->tri_count].v[2] = c;
-    m->tris[m->tri_count].color = color;
-    m->tri_count++;
-}
-
-static void model_compute_bounds(Model *m)
-{
-    if (m->vert_count == 0) {
-        m->center = (Vec3){ 0, 0, 0 };
-        m->radius = 1.0f;
-        return;
-    }
-    Vec3 mn = m->verts[0], mx = m->verts[0];
-    for (int i = 1; i < m->vert_count; i++) {
-        Vec3 v = m->verts[i];
-        mn.x = fminf(mn.x, v.x); mn.y = fminf(mn.y, v.y); mn.z = fminf(mn.z, v.z);
-        mx.x = fmaxf(mx.x, v.x); mx.y = fmaxf(mx.y, v.y); mx.z = fmaxf(mx.z, v.z);
-    }
-    m->center = (Vec3){ (mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f, (mn.z + mx.z) * 0.5f };
-    m->radius = fmaxf(0.5f, vec_len(vec_sub(mx, mn)) * 0.5f);
-}
-
-/* Box orientato agli assi: usato dal veicolo demo procedurale. */
-static void model_add_box(Model *m, Vec3 c, Vec3 s, SDL_Color color)
-{
-    float x0 = c.x - s.x / 2, x1 = c.x + s.x / 2;
-    float y0 = c.y - s.y / 2, y1 = c.y + s.y / 2;
-    float z0 = c.z - s.z / 2, z1 = c.z + s.z / 2;
-    int v[8];
-    v[0] = model_add_vert(m, (Vec3){ x0, y0, z0 });
-    v[1] = model_add_vert(m, (Vec3){ x1, y0, z0 });
-    v[2] = model_add_vert(m, (Vec3){ x1, y1, z0 });
-    v[3] = model_add_vert(m, (Vec3){ x0, y1, z0 });
-    v[4] = model_add_vert(m, (Vec3){ x0, y0, z1 });
-    v[5] = model_add_vert(m, (Vec3){ x1, y0, z1 });
-    v[6] = model_add_vert(m, (Vec3){ x1, y1, z1 });
-    v[7] = model_add_vert(m, (Vec3){ x0, y1, z1 });
-    static const int faces[12][3] = {
-        { 0, 1, 2 }, { 0, 2, 3 },   /* retro   */
-        { 5, 4, 7 }, { 5, 7, 6 },   /* fronte  */
-        { 4, 0, 3 }, { 4, 3, 7 },   /* sinistra*/
-        { 1, 5, 6 }, { 1, 6, 2 },   /* destra  */
-        { 3, 2, 6 }, { 3, 6, 7 },   /* sopra   */
-        { 4, 5, 1 }, { 4, 1, 0 },   /* sotto   */
-    };
-    for (int i = 0; i < 12; i++)
-        model_add_tri(m, v[faces[i][0]], v[faces[i][1]], v[faces[i][2]], color);
-}
-
-/* Veicolo demo: motrice + rimorchio stilizzati, nessuna pretesa di realismo. */
-static void model_build_demo_truck(Model *m)
-{
-    model_clear(m);
-    SDL_Color cab    = { 30, 120, 220, 255 };
-    SDL_Color glass  = { 20, 30, 45, 255 };
-    SDL_Color trailer= { 225, 228, 232, 255 };
-    SDL_Color dark   = { 25, 25, 28, 255 };
-    SDL_Color accent = { 240, 140, 20, 255 };
-
-    /* Rimorchio (asse Z = lunghezza, fronte verso +Z) */
-    model_add_box(m, (Vec3){ 0, 1.85f, -3.4f }, (Vec3){ 2.55f, 2.7f, 7.6f }, trailer);
-    model_add_box(m, (Vec3){ 0, 2.45f, -3.4f }, (Vec3){ 2.6f, 0.35f, 7.65f }, accent);
-    /* Motrice */
-    model_add_box(m, (Vec3){ 0, 1.05f, 2.6f }, (Vec3){ 2.4f, 1.1f, 2.6f }, cab);
-    model_add_box(m, (Vec3){ 0, 2.35f, 2.85f }, (Vec3){ 2.35f, 1.6f, 2.1f }, cab);
-    model_add_box(m, (Vec3){ 0, 2.55f, 3.92f }, (Vec3){ 2.1f, 1.0f, 0.08f }, glass);
-    model_add_box(m, (Vec3){ 0, 0.45f, 4.0f }, (Vec3){ 2.45f, 0.5f, 0.25f }, dark);
-    model_add_box(m, (Vec3){ 0, 0.55f, 0.9f }, (Vec3){ 2.2f, 0.35f, 2.4f }, dark);
-    /* Ruote (box, stilizzate) */
-    const float wheel_z[] = { 3.1f, 1.2f, -4.6f, -5.9f };
-    for (int i = 0; i < 4; i++) {
-        model_add_box(m, (Vec3){ -1.15f, 0.5f, wheel_z[i] }, (Vec3){ 0.35f, 1.0f, 1.0f }, dark);
-        model_add_box(m, (Vec3){  1.15f, 0.5f, wheel_z[i] }, (Vec3){ 0.35f, 1.0f, 1.0f }, dark);
-    }
-    snprintf(m->name, sizeof(m->name), "Veicolo demo (trascina un .obj per caricare il tuo modello)");
-    m->loaded = false;
-    model_compute_bounds(m);
-}
-
-/* ------------------------------------------------------------------ */
-/* Loader OBJ                                                          */
-/* Supporta v / vn (ignorate) / f con indici v, v/vt, v//vn, v/vt/vn,  */
-/* indici negativi relativi e poligoni triangolati a ventaglio.        */
-/* ------------------------------------------------------------------ */
-static int obj_resolve_index(int idx, int count)
-{
-    if (idx > 0) return idx - 1;
-    if (idx < 0) return count + idx;
-    return -1;
-}
-
-static bool model_load_obj(Model *m, const char *path)
+/* ---------- OBJ loader ---------- */
+static bool load_obj(App *app, const char *path)
 {
     FILE *f = fopen(path, "r");
     if (!f) return false;
-
-    Model tmp;
-    memset(&tmp, 0, sizeof(tmp));
-    SDL_Color base = { 190, 200, 215, 255 };
-
+    app->obj_vert_count = 0; app->obj_tri_count = 0;
     char line[4096];
     while (fgets(line, sizeof(line), f)) {
         if (line[0] == 'v' && line[1] == ' ') {
-            Vec3 v;
-            if (sscanf(line + 2, "%f %f %f", &v.x, &v.y, &v.z) == 3)
-                model_add_vert(&tmp, v);
+            float x, y, z;
+            if (sscanf(line+2, "%f %f %f", &x, &y, &z) == 3) {
+                if (app->obj_vert_count >= app->obj_vert_cap) {
+                    int cap = app->obj_vert_cap ? app->obj_vert_cap*2 : 4096;
+                    float *nv = realloc(app->obj_verts, (size_t)cap*3*sizeof(float));
+                    if (!nv) break;
+                    app->obj_verts = nv; app->obj_vert_cap = cap;
+                }
+                float *d = app->obj_verts + app->obj_vert_count*3;
+                d[0]=x; d[1]=y; d[2]=z;
+                app->obj_vert_count++;
+            }
         } else if (line[0] == 'f' && line[1] == ' ') {
-            int idx[64];
-            int n = 0;
+            int idx[64], n = 0;
             char *p = line + 2;
             while (*p && n < 64) {
-                while (*p == ' ' || *p == '\t') p++;
-                if (!*p || *p == '\n' || *p == '\r') break;
+                while (*p==' '||*p=='\t') p++;
+                if (!*p || *p=='\n' || *p=='\r') break;
                 char *end = NULL;
                 long vi = strtol(p, &end, 10);
                 if (end == p) break;
-                idx[n++] = obj_resolve_index((int)vi, tmp.vert_count);
+                idx[n++] = vi > 0 ? (int)vi-1 : app->obj_vert_count + (int)vi;
                 p = end;
-                while (*p && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r') p++;
+                while (*p && *p!=' ' && *p!='\t' && *p!='\n' && *p!='\r') p++;
             }
-            for (int i = 1; i + 1 < n; i++)
-                model_add_tri(&tmp, idx[0], idx[i], idx[i + 1], base);
+            for (int i = 1; i+1 < n; i++) {
+                if (app->obj_tri_count >= app->obj_tri_cap) {
+                    int cap = app->obj_tri_cap ? app->obj_tri_cap*2 : 4096;
+                    int *nt = realloc(app->obj_tris, (size_t)cap*3*sizeof(int));
+                    if (!nt) break;
+                    app->obj_tris = nt; app->obj_tri_cap = cap;
+                }
+                int *d = app->obj_tris + app->obj_tri_count*3;
+                d[0]=idx[0]; d[1]=idx[i]; d[2]=idx[i+1];
+                app->obj_tri_count++;
+            }
         }
     }
     fclose(f);
-
-    if (tmp.vert_count == 0 || tmp.tri_count == 0) {
-        model_clear(&tmp);
-        return false;
-    }
-    snprintf(tmp.name, sizeof(tmp.name), "%s", base_name(path));
-    tmp.loaded = true;
-    model_compute_bounds(&tmp);
-    model_clear(m);
-    *m = tmp;
+    if (!app->obj_vert_count || !app->obj_tri_count) return false;
+    float mn[3] = {1e30f,1e30f,1e30f}, mx[3] = {-1e30f,-1e30f,-1e30f};
+    for (int i = 0; i < app->obj_vert_count; i++)
+        for (int k = 0; k < 3; k++) {
+            float v = app->obj_verts[i*3+k];
+            if (v < mn[k]) mn[k] = v;
+            if (v > mx[k]) mx[k] = v;
+        }
+    float dx=mx[0]-mn[0], dy=mx[1]-mn[1], dz=mx[2]-mn[2];
+    app->obj_center[0]=(mn[0]+mx[0])/2; app->obj_center[1]=(mn[1]+mx[1])/2;
+    app->obj_center[2]=(mn[2]+mx[2])/2;
+    app->obj_radius = fmaxf(0.5f, sqrtf(dx*dx+dy*dy+dz*dz)/2);
+    snprintf(app->obj_name, sizeof(app->obj_name), "%s", base_name(path));
     return true;
 }
 
-/* ------------------------------------------------------------------ */
-/* Scanner archivi .scs/.zip                                           */
-/* Legge gli header locali ZIP (PK\x03\x04). Gli archivi .scs "hash"   */
-/* dei DLC ufficiali non sono ZIP: vengono segnalati, non letti.       */
-/* ------------------------------------------------------------------ */
-static uint16_t rd16(const unsigned char *p)
-{
-    return (uint16_t)(p[0] | (p[1] << 8));
-}
-static uint32_t rd32(const unsigned char *p)
-{
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
-
-static int scan_archive(App *app, const char *path)
+/* ---------- archive scanner ---------- */
+static uint16_t rd16(const unsigned char *p){return (uint16_t)(p[0]|(p[1]<<8));}
+static uint32_t rd32(const unsigned char *p){
+    return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);}
+static void scan_archive(App *app, const char *path)
 {
     app->entry_count = 0;
     snprintf(app->archive_name, sizeof(app->archive_name), "%s", base_name(path));
-
+    snprintf(app->archive_path, sizeof(app->archive_path), "%s", path);
     FILE *f = fopen(path, "rb");
-    if (!f) {
-        snprintf(app->archive_status, sizeof(app->archive_status),
-                 "Impossibile aprire il file.");
-        return 0;
-    }
-    fseek(f, 0, SEEK_END);
-    long size = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (size <= 0 || size > 512L * 1024 * 1024) {
+    if (!f) { snprintf(app->archive_status, sizeof(app->archive_status), "Impossibile aprire."); return; }
+    fseek(f, 0, SEEK_END); long size = ftell(f); fseek(f, 0, SEEK_SET);
+    if (size <= 0 || size > 512L*1024*1024) {
         fclose(f);
-        snprintf(app->archive_status, sizeof(app->archive_status),
-                 "File vuoto o troppo grande per lo scanner (>512 MB).");
-        return 0;
+        snprintf(app->archive_status, sizeof(app->archive_status), "Vuoto o >512 MB.");
+        return;
     }
     unsigned char *buf = malloc((size_t)size);
-    if (!buf) {
-        fclose(f);
-        snprintf(app->archive_status, sizeof(app->archive_status), "Memoria insufficiente.");
-        return 0;
-    }
-    size_t read = fread(buf, 1, (size_t)size, f);
+    if (!buf) { fclose(f); return; }
+    size_t rd = fread(buf, 1, (size_t)size, f);
     fclose(f);
-
-    if (read < 4 || buf[0] != 'P' || buf[1] != 'K') {
+    if (rd < 4 || buf[0] != 'P' || buf[1] != 'K') {
         free(buf);
         snprintf(app->archive_status, sizeof(app->archive_status),
-                 "Non e' un archivio ZIP: probabile .scs hash (DLC ufficiale), non supportato.");
-        return 0;
+                 "Non ZIP: probabile .scs hash (DLC ufficiale), non supportato.");
+        return;
     }
-
     size_t pos = 0;
-    while (pos + 30 <= read && app->entry_count < MAX_ARCHIVE_ENTRIES) {
-        if (!(buf[pos] == 'P' && buf[pos + 1] == 'K' && buf[pos + 2] == 3 && buf[pos + 3] == 4))
-            break;
-        uint16_t flags = rd16(buf + pos + 6);
-        uint32_t comp_size = rd32(buf + pos + 18);
-        uint32_t raw_size = rd32(buf + pos + 22);
-        uint16_t name_len = rd16(buf + pos + 26);
-        uint16_t extra_len = rd16(buf + pos + 28);
-        if (pos + 30 + name_len > read) break;
-
+    while (pos + 30 <= rd && app->entry_count < MAX_ARCHIVE_ENTRIES) {
+        if (!(buf[pos]=='P'&&buf[pos+1]=='K'&&buf[pos+2]==3&&buf[pos+3]==4)) break;
+        uint16_t flags = rd16(buf+pos+6);
+        uint32_t comp = rd32(buf+pos+18), raw = rd32(buf+pos+22);
+        uint16_t nlen = rd16(buf+pos+26), elen = rd16(buf+pos+28);
+        if (pos + 30 + nlen > rd) break;
         ArchiveEntry *e = &app->entries[app->entry_count];
-        size_t copy = name_len < sizeof(e->name) - 1 ? name_len : sizeof(e->name) - 1;
-        memcpy(e->name, buf + pos + 30, copy);
-        e->name[copy] = '\0';
-        e->size = raw_size;
+        size_t cn = nlen < sizeof(e->name)-1 ? nlen : sizeof(e->name)-1;
+        memcpy(e->name, buf+pos+30, cn); e->name[cn] = 0;
+        e->size = raw;
         app->entry_count++;
-
-        /* Se i flag indicano data descriptor, le dimensioni possono essere 0:
-           in quel caso lo scanner si ferma (limite dichiarato). */
         if (flags & 0x08) {
             snprintf(app->archive_status, sizeof(app->archive_status),
-                     "Archivio con data descriptor: elenco parziale (%d voci).",
-                     app->entry_count);
-            free(buf);
-            return app->entry_count;
+                     "Data descriptor: elenco parziale (%d voci).", app->entry_count);
+            free(buf); return;
         }
-        pos += 30 + name_len + extra_len + comp_size;
+        pos += 30 + nlen + elen + comp;
     }
     free(buf);
     snprintf(app->archive_status, sizeof(app->archive_status),
              "%d voci lette dagli header ZIP.", app->entry_count);
-    return app->entry_count;
 }
-
 static void scan_mod_folder(App *app)
 {
-    app->mod_file_count = 0;
-    const char *patterns[] = { "*.scs", "*.zip" };
+    /* keep enabled/priority across rescans by name */
+    ModEntry old[MAX_MOD_FILES];
+    int old_count = app->mod_count;
+    memcpy(old, app->mods, sizeof(old));
+    app->mod_count = 0;
+    const char *patterns[] = {"*.scs", "*.zip"};
     for (int i = 0; i < 2; i++) {
         int count = 0;
         char **files = SDL_GlobDirectory("mod", patterns[i], 0, &count);
         if (!files) continue;
-        for (int j = 0; j < count && app->mod_file_count < MAX_MOD_FILES; j++) {
-            snprintf(app->mod_files[app->mod_file_count],
-                     sizeof(app->mod_files[0]), "%s", files[j]);
-            app->mod_file_count++;
+        for (int j = 0; j < count && app->mod_count < MAX_MOD_FILES; j++) {
+            ModEntry *me = &app->mods[app->mod_count];
+            memset(me, 0, sizeof(*me));
+            snprintf(me->name, sizeof(me->name), "%s", files[j]);
+            me->enabled = true;
+            me->priority = app->mod_count;
+            for (int k = 0; k < old_count; k++)
+                if (strcmp(old[k].name, me->name) == 0) {
+                    me->enabled = old[k].enabled;
+                    me->priority = old[k].priority;
+                }
+            char path[1024];
+            snprintf(path, sizeof(path), "mod/%s", files[j]);
+            bool deflated = false;
+            tools_manifest_from_archive(path, &me->manifest, &deflated);
+            app->mod_count++;
         }
         SDL_free(files);
     }
+    tools_mod_conflicts(app->mods, app->mod_count, app->conflicts, sizeof(app->conflicts));
 }
-
-/* ------------------------------------------------------------------ */
-/* Rendering 3D software                                               */
-/* ------------------------------------------------------------------ */
-typedef struct {
-    SDL_FPoint p[3];
-    float depth;
-    SDL_Color color;
-} ProjTri;
-
-static ProjTri *g_proj = NULL;
-static int g_proj_cap = 0;
-
-static int proj_cmp(const void *a, const void *b)
+static void open_file(App *app, const char *path)
 {
-    float da = ((const ProjTri *)a)->depth;
-    float db = ((const ProjTri *)b)->depth;
-    return (da < db) ? 1 : (da > db) ? -1 : 0; /* lontani prima */
-}
-
-static Vec3 rotate_yaw_pitch(Vec3 v, float yaw, float pitch)
-{
-    float cy = cosf(yaw), sy = sinf(yaw);
-    float cp = cosf(pitch), sp = sinf(pitch);
-    Vec3 r = { v.x * cy + v.z * sy, v.y, -v.x * sy + v.z * cy };
-    return (Vec3){ r.x, r.y * cp - r.z * sp, r.y * sp + r.z * cp };
-}
-
-static SDL_FPoint project_point(App *app, Vec3 v, int w, int h, float *out_depth)
-{
-    Vec3 rel = vec_sub(v, app->model.center);
-    Vec3 r = rotate_yaw_pitch(rel, app->yaw, app->pitch);
-    float cam_z = app->distance + r.z;
-    if (cam_z < 0.1f) cam_z = 0.1f;
-    float focal = (float)h * 0.9f;
-    SDL_FPoint p = {
-        w * 0.5f + r.x * focal / cam_z,
-        (h + TOPBAR_H) * 0.5f - r.y * focal / cam_z
-    };
-    if (out_depth) *out_depth = cam_z;
-    return p;
-}
-
-static void draw_grid(App *app, int w, int h)
-{
-    SDL_SetRenderDrawColor(app->renderer, 45, 52, 64, 255);
-    float ext = app->model.radius * 1.6f;
-    float ground = app->model.center.y - app->model.radius * 0.55f;
-    int steps = 16;
-    for (int i = 0; i <= steps; i++) {
-        float t = -ext + (2.0f * ext * i) / steps;
-        Vec3 a = { app->model.center.x + t, ground, app->model.center.z - ext };
-        Vec3 b = { app->model.center.x + t, ground, app->model.center.z + ext };
-        Vec3 c = { app->model.center.x - ext, ground, app->model.center.z + t };
-        Vec3 d = { app->model.center.x + ext, ground, app->model.center.z + t };
-        SDL_FPoint pa = project_point(app, a, w, h, NULL);
-        SDL_FPoint pb = project_point(app, b, w, h, NULL);
-        SDL_FPoint pc = project_point(app, c, w, h, NULL);
-        SDL_FPoint pd = project_point(app, d, w, h, NULL);
-        SDL_RenderLine(app->renderer, pa.x, pa.y, pb.x, pb.y);
-        SDL_RenderLine(app->renderer, pc.x, pc.y, pd.x, pd.y);
-    }
-}
-
-static void draw_model(App *app, int w, int h)
-{
-    Model *m = &app->model;
-    if (m->tri_count > g_proj_cap) {
-        int cap = m->tri_count;
-        ProjTri *np = realloc(g_proj, (size_t)cap * sizeof(ProjTri));
-        if (!np) return;
-        g_proj = np;
-        g_proj_cap = cap;
-    }
-    Vec3 light = vec_norm((Vec3){ 0.5f, 0.8f, 0.6f });
-    int n = 0;
-    for (int i = 0; i < m->tri_count; i++) {
-        Triangle *t = &m->tris[i];
-        Vec3 a = m->verts[t->v[0]];
-        Vec3 b = m->verts[t->v[1]];
-        Vec3 c = m->verts[t->v[2]];
-        Vec3 normal = vec_norm(vec_cross(vec_sub(b, a), vec_sub(c, a)));
-        float diffuse = fabsf(normal.x * light.x + normal.y * light.y + normal.z * light.z);
-        float shade = 0.35f + 0.65f * diffuse;
-
-        ProjTri *pt = &g_proj[n];
-        float d0, d1, d2;
-        pt->p[0] = project_point(app, a, w, h, &d0);
-        pt->p[1] = project_point(app, b, w, h, &d1);
-        pt->p[2] = project_point(app, c, w, h, &d2);
-        pt->depth = (d0 + d1 + d2) / 3.0f;
-        pt->color = (SDL_Color){
-            (Uint8)clampf(t->color.r * shade, 0, 255),
-            (Uint8)clampf(t->color.g * shade, 0, 255),
-            (Uint8)clampf(t->color.b * shade, 0, 255),
-            255
-        };
-        n++;
-    }
-    qsort(g_proj, (size_t)n, sizeof(ProjTri), proj_cmp);
-
-    for (int i = 0; i < n; i++) {
-        ProjTri *pt = &g_proj[i];
-        SDL_Vertex verts[3];
-        for (int k = 0; k < 3; k++) {
-            verts[k].position = pt->p[k];
-            verts[k].color = (SDL_FColor){
-                pt->color.r / 255.0f, pt->color.g / 255.0f,
-                pt->color.b / 255.0f, 1.0f
-            };
-            verts[k].tex_coord = (SDL_FPoint){ 0, 0 };
-        }
-        if (!app->wireframe)
-            SDL_RenderGeometry(app->renderer, NULL, verts, 3, NULL, 0);
-        SDL_SetRenderDrawColor(app->renderer, 15, 18, 24, 160);
-        SDL_RenderLine(app->renderer, pt->p[0].x, pt->p[0].y, pt->p[1].x, pt->p[1].y);
-        SDL_RenderLine(app->renderer, pt->p[1].x, pt->p[1].y, pt->p[2].x, pt->p[2].y);
-        SDL_RenderLine(app->renderer, pt->p[2].x, pt->p[2].y, pt->p[0].x, pt->p[0].y);
-    }
-}
-
-/* ------------------------------------------------------------------ */
-/* Mappa 2D                                                            */
-/* ------------------------------------------------------------------ */
-static double haversine_km(double lat1, double lon1, double lat2, double lon2)
-{
-    double dlat = (lat2 - lat1) * M_PI / 180.0;
-    double dlon = (lon2 - lon1) * M_PI / 180.0;
-    double a = sin(dlat / 2) * sin(dlat / 2) +
-               cos(lat1 * M_PI / 180.0) * cos(lat2 * M_PI / 180.0) *
-               sin(dlon / 2) * sin(dlon / 2);
-    return 6371.0 * 2.0 * atan2(sqrt(a), sqrt(1.0 - a));
-}
-
-static SDL_FPoint city_to_screen(App *app, int idx, int w, int h)
-{
-    /* Proiezione equirettangolare semplice centrata sull'Europa centrale. */
-    double cx = 10.0, cy = 48.5;
-    SDL_FPoint p = {
-        w * 0.5f + app->map_pan_x + (float)((kCities[idx].lon - cx) * app->map_scale),
-        (h + TOPBAR_H) * 0.5f + app->map_pan_y -
-            (float)((kCities[idx].lat - cy) * app->map_scale * 1.35)
-    };
-    return p;
-}
-
-static int nearest_city(App *app, float mx, float my, int w, int h)
-{
-    int best = -1;
-    float best_d = 24.0f * 24.0f;
-    for (int i = 0; i < CITY_COUNT; i++) {
-        SDL_FPoint p = city_to_screen(app, i, w, h);
-        float dx = p.x - mx, dy = p.y - my;
-        float d = dx * dx + dy * dy;
-        if (d < best_d) {
-            best_d = d;
-            best = i;
-        }
-    }
-    return best;
-}
-
-static void draw_map(App *app, int w, int h)
-{
-    SDL_Renderer *r = app->renderer;
-
-    /* Sfondo con griglia geografica leggera */
-    SDL_SetRenderDrawColor(r, 32, 38, 48, 255);
-    for (int lon = -10; lon <= 30; lon += 5) {
-        float x = w * 0.5f + app->map_pan_x + (float)((lon - 10.0) * app->map_scale);
-        SDL_RenderLine(r, x, TOPBAR_H, x, (float)h);
-    }
-    for (int lat = 35; lat <= 60; lat += 5) {
-        float y = (h + TOPBAR_H) * 0.5f + app->map_pan_y -
-                  (float)((lat - 48.5) * app->map_scale * 1.35);
-        SDL_RenderLine(r, 0, y, (float)w, y);
-    }
-
-    /* Rotte */
-    SDL_SetRenderDrawColor(r, 90, 110, 140, 255);
-    for (int i = 0; i < ROUTE_COUNT; i++) {
-        SDL_FPoint a = city_to_screen(app, kRoutes[i][0], w, h);
-        SDL_FPoint b = city_to_screen(app, kRoutes[i][1], w, h);
-        SDL_RenderLine(r, a.x, a.y, b.x, b.y);
-    }
-
-    /* Rotta selezionata */
-    if (app->city_from >= 0 && app->city_to >= 0) {
-        SDL_FPoint a = city_to_screen(app, app->city_from, w, h);
-        SDL_FPoint b = city_to_screen(app, app->city_to, w, h);
-        SDL_SetRenderDrawColor(r, 240, 140, 20, 255);
-        SDL_RenderLine(r, a.x, a.y, b.x, b.y);
-        SDL_RenderLine(r, a.x, a.y + 1, b.x, b.y + 1);
-    }
-
-    /* Citta' */
-    for (int i = 0; i < CITY_COUNT; i++) {
-        SDL_FPoint p = city_to_screen(app, i, w, h);
-        bool selected = (i == app->city_from || i == app->city_to);
-        if (selected) SDL_SetRenderDrawColor(r, 240, 140, 20, 255);
-        else SDL_SetRenderDrawColor(r, 230, 235, 245, 255);
-        SDL_FRect dot = { p.x - 4, p.y - 4, 8, 8 };
-        SDL_RenderFillRect(r, &dot);
-        SDL_SetRenderDrawColor(r, 220, 226, 238, 255);
-        SDL_RenderDebugText(r, p.x + 8, p.y - 4, kCities[i].name);
-    }
-
-    /* Pannello info */
-    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
-    SDL_SetRenderDrawColor(r, 10, 13, 18, 220);
-    SDL_FRect panel = { 16, TOPBAR_H + 16, 430, 118 };
-    SDL_RenderFillRect(r, &panel);
-    SDL_SetRenderDrawColor(r, 240, 240, 245, 255);
-    SDL_RenderDebugText(r, 28, TOPBAR_H + 28,
-                        "MAPPA EUROPA - click sx: partenza, click dx: destinazione");
-    char buf[256];
-    if (app->city_from >= 0) {
-        snprintf(buf, sizeof(buf), "Partenza:     %s (%s)",
-                 kCities[app->city_from].name, kCities[app->city_from].country);
-        SDL_RenderDebugText(r, 28, TOPBAR_H + 52, buf);
-    }
-    if (app->city_to >= 0) {
-        snprintf(buf, sizeof(buf), "Destinazione: %s (%s)",
-                 kCities[app->city_to].name, kCities[app->city_to].country);
-        SDL_RenderDebugText(r, 28, TOPBAR_H + 70, buf);
-    }
-    if (app->city_from >= 0 && app->city_to >= 0) {
-        double km = haversine_km(kCities[app->city_from].lat, kCities[app->city_from].lon,
-                                 kCities[app->city_to].lat, kCities[app->city_to].lon);
-        double road_km = km * 1.25; /* stima stradale dichiarata */
-        snprintf(buf, sizeof(buf),
-                 "Distanza aria: %.0f km | strada stimata: %.0f km | guida ~%.1f h",
-                 km, road_km, road_km / 80.0);
-        SDL_SetRenderDrawColor(r, 240, 180, 90, 255);
-        SDL_RenderDebugText(r, 28, TOPBAR_H + 92, buf);
-    }
-    /* Elenco citta' cliccabile sul lato destro */
-    SDL_SetRenderDrawColor(r, 10, 13, 18, 220);
-    SDL_FRect list = { w - 216.0f, TOPBAR_H + 16, 200, 40 + CITY_COUNT * 20.0f };
-    SDL_RenderFillRect(r, &list);
-    SDL_SetRenderDrawColor(r, 240, 240, 245, 255);
-    SDL_RenderDebugText(r, w - 200.0f, TOPBAR_H + 28, "CITTA' (click sx/dx)");
-    for (int i = 0; i < CITY_COUNT; i++) {
-        float y = TOPBAR_H + 52 + i * 20.0f;
-        if (i == app->city_from || i == app->city_to)
-            SDL_SetRenderDrawColor(r, 240, 180, 90, 255);
-        else
-            SDL_SetRenderDrawColor(r, 205, 212, 226, 255);
-        char row[128];
-        snprintf(row, sizeof(row), "%s%s", kCities[i].name,
-                 i == app->city_from ? "  [partenza]" :
-                 i == app->city_to ? "  [arrivo]" : "");
-        SDL_RenderDebugText(r, w - 200.0f, y, row);
-    }
-    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
-}
-
-/* ------------------------------------------------------------------ */
-/* Pannello mod                                                        */
-/* ------------------------------------------------------------------ */
-static void format_size(uint32_t bytes, char *out, size_t out_size)
-{
-    if (bytes < 1024) snprintf(out, out_size, "%u B", bytes);
-    else if (bytes < 1024 * 1024) snprintf(out, out_size, "%.1f KB", bytes / 1024.0);
-    else snprintf(out, out_size, "%.1f MB", bytes / (1024.0 * 1024.0));
-}
-
-static void draw_mod_panel(App *app, int w, int h)
-{
-    SDL_Renderer *r = app->renderer;
-    char buf[640];
-
-    SDL_SetRenderDrawColor(r, 235, 238, 245, 255);
-    SDL_RenderDebugText(r, 24, TOPBAR_H + 20,
-                        "SCANNER MOD - trascina un .scs/.zip nella finestra");
-    SDL_SetRenderDrawColor(r, 160, 170, 190, 255);
-    snprintf(buf, sizeof(buf), "Cartella mod/: %d archivi trovati", app->mod_file_count);
-    SDL_RenderDebugText(r, 24, TOPBAR_H + 40, buf);
-    for (int i = 0; i < app->mod_file_count && i < 8; i++) {
-        snprintf(buf, sizeof(buf), "  - %s", app->mod_files[i]);
-        SDL_RenderDebugText(r, 24, TOPBAR_H + 58 + i * 16, buf);
-    }
-
-    int list_y = TOPBAR_H + 58 + 9 * 16;
-    SDL_SetRenderDrawColor(r, 235, 238, 245, 255);
-    if (app->archive_name[0]) {
-        snprintf(buf, sizeof(buf), "Archivio: %s", app->archive_name);
-        SDL_RenderDebugText(r, 24, list_y, buf);
-    }
-    SDL_SetRenderDrawColor(r, 160, 170, 190, 255);
-    SDL_RenderDebugText(r, 24, list_y + 18, app->archive_status);
-
-    /* Statistiche per tipo di file: utile per capire la struttura mod */
-    if (app->entry_count > 0) {
-        static const char *exts[] = { ".sii", ".def", ".pmd", ".pmg",
-                                      ".dds", ".mat", ".tobj", ".sui" };
-        char stats[512] = "Tipi: ";
-        for (size_t k = 0; k < sizeof(exts) / sizeof(exts[0]); k++) {
-            int count = 0;
-            for (int i = 0; i < app->entry_count; i++)
-                if (has_suffix_ci(app->entries[i].name, exts[k])) count++;
-            if (count > 0) {
-                char piece[64];
-                snprintf(piece, sizeof(piece), "%s=%d  ", exts[k], count);
-                strncat(stats, piece, sizeof(stats) - strlen(stats) - 1);
-            }
-        }
-        SDL_SetRenderDrawColor(r, 150, 200, 160, 255);
-        SDL_RenderDebugText(r, 24, list_y + 34, stats);
-    }
-
-    int visible = (h - list_y - 84) / 16;
-    if (visible < 1) visible = 1;
-    int max_scroll = app->entry_count - visible;
-    if (max_scroll < 0) max_scroll = 0;
-    if (app->mod_scroll > max_scroll) app->mod_scroll = max_scroll;
-    if (app->mod_scroll < 0) app->mod_scroll = 0;
-
-    for (int i = 0; i < visible; i++) {
-        int idx = app->mod_scroll + i;
-        if (idx >= app->entry_count) break;
-        char sz[32];
-        format_size(app->entries[idx].size, sz, sizeof(sz));
-        bool is_dir = app->entries[idx].name[0] &&
-                      app->entries[idx].name[strlen(app->entries[idx].name) - 1] == '/';
-        if (is_dir) SDL_SetRenderDrawColor(r, 120, 180, 255, 255);
-        else SDL_SetRenderDrawColor(r, 215, 220, 232, 255);
-        snprintf(buf, sizeof(buf), "%-70.70s %10s", app->entries[idx].name, sz);
-        SDL_RenderDebugText(r, 24, list_y + 56 + i * 16, buf);
-    }
-    (void)w;
-}
-
-/* ------------------------------------------------------------------ */
-/* UI comune                                                           */
-/* ------------------------------------------------------------------ */
-static void draw_topbar(App *app, int w)
-{
-    SDL_Renderer *r = app->renderer;
-    SDL_SetRenderDrawColor(r, 12, 14, 18, 255);
-    SDL_FRect bar = { 0, 0, (float)w, TOPBAR_H };
-    SDL_RenderFillRect(r, &bar);
-    SDL_SetRenderDrawColor(r, 240, 140, 20, 255);
-    SDL_FRect accent = { 0, TOPBAR_H - 2, (float)w, 2 };
-    SDL_RenderFillRect(r, &accent);
-
-    SDL_SetRenderDrawColor(r, 245, 245, 248, 255);
-    SDL_RenderDebugText(r, 16, 16, "HTOOL  ETS2 MODDING TOOLKIT");
-
-    static const char *tabs[3] = { "[1] VIEWER 3D", "[2] MAPPA", "[3] MOD" };
-    for (int i = 0; i < 3; i++) {
-        float x = 330.0f + i * 170.0f;
-        if ((int)app->mode == i) {
-            SDL_SetRenderDrawColor(r, 240, 140, 20, 255);
-            SDL_FRect sel = { x - 8, 8, 150, 28 };
-            SDL_RenderFillRect(r, &sel);
-            SDL_SetRenderDrawColor(r, 10, 10, 12, 255);
-        } else {
-            SDL_SetRenderDrawColor(r, 200, 206, 220, 255);
-        }
-        SDL_RenderDebugText(r, x, 16, tabs[i]);
-    }
-    SDL_SetRenderDrawColor(r, 150, 158, 175, 255);
-    SDL_RenderDebugText(r, w - 190.0f, 16, "[H] AIUTO   [ESC] ESCI");
-}
-
-static void draw_status(App *app, int w, int h)
-{
-    SDL_Renderer *r = app->renderer;
-    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
-    SDL_SetRenderDrawColor(r, 10, 13, 18, 215);
-    SDL_FRect bar = { 0, h - 30.0f, (float)w, 30 };
-    SDL_RenderFillRect(r, &bar);
-    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
-    SDL_SetRenderDrawColor(r, 210, 216, 230, 255);
-    SDL_RenderDebugText(r, 16, h - 21.0f, app->status);
-}
-
-static void draw_help(App *app, int w, int h)
-{
-    SDL_Renderer *r = app->renderer;
-    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
-    SDL_SetRenderDrawColor(r, 5, 7, 10, 225);
-    SDL_FRect bg = { 0, 0, (float)w, (float)h };
-    SDL_RenderFillRect(r, &bg);
-    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
-
-    static const char *lines[] = {
-        "HTOOL - AIUTO",
-        "",
-        "1 / 2 / 3 .......... Viewer 3D / Mappa / Scanner mod",
-        "Trascina mouse ..... Ruota camera (viewer) o sposta mappa",
-        "Rotella ............ Zoom",
-        "Drag & drop ........ Carica .obj, ispeziona .scs/.zip",
-        "Click sx/dx mappa .. Partenza / destinazione",
-        "R .................. Reset camera o mappa",
-        "F .................. Wireframe on/off (viewer)",
-        "TAB ................ Cambia modalita', frecce: ruota/sposta",
-        "H .................. Mostra/nascondi questo aiuto",
-        "ESC ................ Esci",
-        "",
-        "Formati nativi ETS2 (PMD/PMG, settori mappa, .scs hash):",
-        "non ancora supportati, vedi roadmap nel README.",
-    };
-    SDL_SetRenderDrawColor(r, 240, 240, 245, 255);
-    for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++)
-        SDL_RenderDebugText(r, w * 0.5f - 260, h * 0.5f - 120 + (float)i * 22, lines[i]);
-}
-
-/* ------------------------------------------------------------------ */
-/* Caricamento file (argomento CLI o drag & drop)                      */
-/* ------------------------------------------------------------------ */
-static void app_open_file(App *app, const char *path)
-{
-    if (has_suffix_ci(path, ".obj")) {
-        if (model_load_obj(&app->model, path)) {
-            app->distance = app->model.radius * 3.2f;
+    if (suffix_ci(path, ".obj")) {
+        if (load_obj(app, path)) {
             app->mode = MODE_VIEWER;
             snprintf(app->status, sizeof(app->status),
-                     "Modello caricato: %s (%d vertici, %d triangoli)",
-                     app->model.name, app->model.vert_count, app->model.tri_count);
-        } else {
-            snprintf(app->status, sizeof(app->status),
-                     "Errore: OBJ non valido o vuoto: %s", base_name(path));
-        }
-    } else if (has_suffix_ci(path, ".scs") || has_suffix_ci(path, ".zip")) {
+                     "OBJ caricato sul turntable: %s (%d vertici, %d triangoli)",
+                     app->obj_name, app->obj_vert_count, app->obj_tri_count);
+        } else snprintf(app->status, sizeof(app->status), "OBJ non valido: %s", base_name(path));
+    } else if (suffix_ci(path, ".scs") || suffix_ci(path, ".zip")) {
         scan_archive(app, path);
+        tools_sound_inspect(path, &app->sound_info);
         app->mod_scroll = 0;
         app->mode = MODE_MOD;
-        snprintf(app->status, sizeof(app->status), "Archivio: %s - %s",
+        snprintf(app->status, sizeof(app->status), "Archivio %s - %s",
                  app->archive_name, app->archive_status);
     } else {
         snprintf(app->status, sizeof(app->status),
-                 "Formato non supportato: %s (usa .obj, .scs o .zip)",
-                 base_name(path));
+                 "Formato non supportato: %s (.obj/.scs/.zip)", base_name(path));
     }
 }
 
-static void app_reset_view(App *app)
+/* ---------- UI primitives (B/N premium) ---------- */
+typedef struct { Uint8 r, g, b, a; } Col;
+static Col col_bg(App *a){ return a->theme ? (Col){246,246,247,255} : (Col){10,10,10,255}; }
+static Col col_panel(App *a){ return a->theme ? (Col){255,255,255,242} : (Col){18,18,19,242}; }
+static Col col_border(App *a){ return a->theme ? (Col){220,220,224,255} : (Col){42,42,46,255}; }
+static Col col_text(App *a){ return a->theme ? (Col){17,17,19,255} : (Col){242,242,244,255}; }
+static Col col_muted(App *a){ return a->theme ? (Col){110,110,118,255} : (Col){163,163,171,255}; }
+static void set_col(App *app, Col c){ SDL_SetRenderDrawColor(app->renderer, c.r, c.g, c.b, c.a); }
+static void panel(App *app, float x, float y, float w, float h)
 {
-    app->yaw = 0.7f;
-    app->pitch = 0.45f;
-    app->distance = app->model.radius * 3.2f;
-    app->map_scale = 26.0f;
-    app->map_pan_x = 0;
-    app->map_pan_y = 0;
+    SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_BLEND);
+    set_col(app, col_panel(app));
+    SDL_FRect r = {x, y, w, h};
+    SDL_RenderFillRect(app->renderer, &r);
+    set_col(app, col_border(app));
+    SDL_RenderRect(app->renderer, &r);
+    SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_NONE);
+}
+static void text(App *app, float x, float y, Col c, const char *s)
+{
+    set_col(app, c);
+    SDL_RenderDebugText(app->renderer, x, y, s);
+}
+static void textf(App *app, float x, float y, Col c, const char *fmt, ...)
+{
+    char buf[640];
+    va_list ap; va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    text(app, x, y, c, buf);
+}
+static bool button(App *app, float x, float y, float w, float h, const char *label,
+                   bool primary, bool clicked)
+{
+    bool hover = app->mouse_x >= x && app->mouse_x < x+w &&
+                 app->mouse_y >= y && app->mouse_y < y+h;
+    SDL_FRect r = {x, y, w, h};
+    if (primary) set_col(app, app->theme ? (Col){17,17,19,255} : (Col){245,245,247,255});
+    else set_col(app, hover ? col_border(app) : col_panel(app));
+    SDL_RenderFillRect(app->renderer, &r);
+    set_col(app, col_border(app));
+    SDL_RenderRect(app->renderer, &r);
+    Col tc = primary ? (app->theme ? (Col){255,255,255,255} : (Col){10,10,11,255})
+                     : col_text(app);
+    float tw = (float)strlen(label) * 8.0f;
+    text(app, x + (w-tw)/2, y + h/2 - 4, tc, label);
+    return hover && clicked;
+}
+static void bar_gauge(App *app, float x, float y, float w, float frac, const char *label)
+{
+    text(app, x, y, col_muted(app), label);
+    SDL_FRect bg = {x, y+14, w, 10};
+    set_col(app, col_border(app));
+    SDL_RenderFillRect(app->renderer, &bg);
+    SDL_FRect fg = {x, y+14, w * clampf(frac, 0, 1), 10};
+    set_col(app, col_text(app));
+    SDL_RenderFillRect(app->renderer, &fg);
 }
 
-/* ------------------------------------------------------------------ */
-/* Eventi                                                              */
-/* ------------------------------------------------------------------ */
-static void app_handle_event(App *app, const SDL_Event *e, int w, int h)
+/* ---------- views ---------- */
+static void blit_surface(App *app, SDL_Surface *surf, int w, int h)
+{
+    if (!surf) {
+        set_col(app, col_bg(app));
+        SDL_RenderClear(app->renderer);
+        text(app, 40, TOPBAR_H + 40, col_text(app),
+             "Renderer 3D non disponibile: serve OpenGL 3.3.");
+        return;
+    }
+    SDL_Texture *tex = SDL_CreateTextureFromSurface(app->renderer, surf);
+    SDL_DestroySurface(surf);
+    if (tex) {
+        SDL_FRect dst = {0, TOPBAR_H, (float)w, (float)(h - TOPBAR_H)};
+        SDL_RenderTexture(app->renderer, tex, NULL, &dst);
+        SDL_DestroyTexture(tex);
+    }
+}
+
+static const float kCabColors[][3] = {
+    {0.92f,0.92f,0.94f},{0.08f,0.08f,0.09f},{0.75f,0.10f,0.12f},
+    {0.10f,0.28f,0.72f},{0.10f,0.48f,0.28f},{0.95f,0.55f,0.08f},
+    {0.45f,0.47f,0.52f},{0.55f,0.12f,0.45f}};
+static const char *kTrailerNames[] = {"Box", "Cisterna", "Pianale", "Centinato"};
+static const char *kQualityNames[] = {"Bassa", "Media", "Alta", "Ultra"};
+static const char *kCamNames[] = {"Orbitale", "Guida/inseguimento", "Cabina"};
+
+static void draw_viewer(App *app, int w, int h, bool clicked)
+{
+    app->scene.obj_verts = app->obj_verts;
+    app->scene.obj_tris = app->obj_tris;
+    app->scene.obj_vert_count = app->obj_vert_count;
+    app->scene.obj_tri_count = app->obj_tri_count;
+    memcpy(app->scene.obj_center, app->obj_center, sizeof(app->obj_center));
+    app->scene.obj_radius = app->obj_radius;
+    app->scene.time_s = app->time_s;
+    app->scene.speed_kmh = app->telemetry.speed_kmh;
+    SDL_Surface *surf = gl3d_render_viewer(w, h - TOPBAR_H, &app->scene, &app->cam);
+    blit_surface(app, surf, w, h);
+
+    panel(app, 20, TOPBAR_H + 18, 430, 86);
+    text(app, 36, TOPBAR_H + 32, col_text(app), "CAMION 3D - configuratore");
+    textf(app, 36, TOPBAR_H + 52, col_muted(app), "%s", gl3d_renderer_name());
+    textf(app, 36, TOPBAR_H + 70, col_muted(app),
+          "Camera: %s | trascina ruota, rotella zoom, WASD guida, C camera",
+          kCamNames[app->cam.mode]);
+    if (app->obj_name[0])
+        textf(app, 36, TOPBAR_H + 88, col_muted(app), "OBJ sul turntable: %s", app->obj_name);
+
+    float px = w - 330.0f, py = TOPBAR_H + 18;
+    panel(app, px, py, 310, 560);
+    text(app, px+18, py+16, col_text(app), "CONFIGURATORE");
+    text(app, px+18, py+42, col_muted(app), "Colore cabina");
+    for (int i = 0; i < 8; i++) {
+        float x = px + 18 + i * 34;
+        SDL_FRect sw = {x, py+62, 28, 28};
+        SDL_SetRenderDrawColor(app->renderer,
+            (Uint8)(kCabColors[i][0]*255), (Uint8)(kCabColors[i][1]*255),
+            (Uint8)(kCabColors[i][2]*255), 255);
+        SDL_RenderFillRect(app->renderer, &sw);
+        set_col(app, col_border(app));
+        SDL_RenderRect(app->renderer, &sw);
+        if (clicked && app->mouse_x >= x && app->mouse_x < x+28 &&
+            app->mouse_y >= py+62 && app->mouse_y < py+90) {
+            memcpy(app->scene.cab_color, kCabColors[i], sizeof(app->scene.cab_color));
+            snprintf(app->status, sizeof(app->status), "Colore cabina aggiornato.");
+        }
+    }
+    char buf[256];
+    snprintf(buf, sizeof(buf), "Rimorchio: %s >", kTrailerNames[app->scene.trailer_type]);
+    if (button(app, px+18, py+106, 274, 34, buf, false, clicked))
+        app->scene.trailer_type = (app->scene.trailer_type + 1) % 4;
+    struct { const char *label; bool *flag; } toggles[] = {
+        {"Spoiler tetto", &app->scene.spoiler},
+        {"Bullbar", &app->scene.bullbar},
+        {"Luci tetto", &app->scene.roof_lights},
+        {"Minigonne laterali", &app->scene.side_skirts},
+        {"Scarico verticale", &app->scene.exhaust_stack},
+        {"Fari accesi", &app->scene.headlights},
+        {"Ombre", &app->scene.shadows},
+        {"Nebbia", &app->scene.fog},
+    };
+    for (int i = 0; i < 8; i++) {
+        snprintf(buf, sizeof(buf), "%s %s", *toggles[i].flag ? "[x]" : "[ ]",
+                 toggles[i].label);
+        if (button(app, px+18, py+150+i*38, 274, 32, buf, false, clicked))
+            *toggles[i].flag = !*toggles[i].flag;
+    }
+    snprintf(buf, sizeof(buf), "Qualita': %s >", kQualityNames[app->scene.quality]);
+    if (button(app, px+18, py+462, 274, 34, buf, false, clicked))
+        app->scene.quality = (app->scene.quality + 1) % 4;
+    snprintf(buf, sizeof(buf), "Camera: %s >", kCamNames[app->cam.mode]);
+    if (button(app, px+18, py+504, 274, 34, buf, true, clicked))
+        app->cam.mode = (app->cam.mode + 1) % 3;
+    /* stats */
+    float power = 450 + (app->scene.spoiler ? 15 : 0) + (app->scene.exhaust_stack ? 10 : 0);
+    float weight = 8.2f + app->scene.trailer_type * 0.7f;
+    textf(app, 36, h - 108, col_text(app),
+          "Statistiche stimate: %.0f CV | tara %.1f t | velocita' %.0f km/h | marcia %d",
+          power, weight, app->telemetry.speed_kmh, app->telemetry.gear);
+}
+
+static void draw_map(App *app, int w, int h, bool clicked)
+{
+    app->map.from = app->city_from;
+    app->map.to = app->city_to;
+    app->map.time_s = app->time_s;
+    app->map.anim_t = fmodf(app->time_s * 0.06f, 1.0f);
+    SDL_Surface *surf = gl3d_render_map(w, h - TOPBAR_H, kCities, CITY_COUNT,
+                                        kRoutes, ROUTE_COUNT, &app->map);
+    blit_surface(app, surf, w, h);
+    for (int i = 0; i < CITY_COUNT; i++) {
+        float x, y;
+        if (gl3d_map_project(w, h - TOPBAR_H, &app->map, kCities[i].lat, kCities[i].lon, &x, &y)) {
+            bool sel = i == app->city_from || i == app->city_to;
+            text(app, x + 10, y + TOPBAR_H - 4,
+                 sel ? (Col){255,170,60,255} : (Col){240,242,246,255}, kCities[i].name);
+            if (clicked && fabsf(app->mouse_x - x) < 18 && fabsf(app->mouse_y - (y+TOPBAR_H)) < 18) {
+                if (SDL_GetModState() & SDL_KMOD_SHIFT) app->city_to = i;
+                else app->city_from = i;
+            }
+        }
+    }
+    double air = haversine_km(kCities[app->city_from].lat, kCities[app->city_from].lon,
+                              kCities[app->city_to].lat, kCities[app->city_to].lon);
+    RoutePlan rp = tools_plan_route(air, app->consumption, app->fuel_price,
+                                    app->cargo_tonnes, 0.06);
+    panel(app, 20, TOPBAR_H + 18, 470, 300);
+    text(app, 36, TOPBAR_H + 32, col_text(app), "MAPPA EUROPA 3D + ROUTE PLANNER");
+    textf(app, 36, TOPBAR_H + 58, col_muted(app), "Da %s a %s (click: partenza, Shift+click: arrivo)",
+          kCities[app->city_from].name, kCities[app->city_to].name);
+    textf(app, 36, TOPBAR_H + 84, col_text(app), "Distanza aria %.0f km | strada stimata %.0f km",
+          rp.air_km, rp.road_km);
+    textf(app, 36, TOPBAR_H + 106, col_text(app), "Tempo guida ~%.1f h | carburante %.0f L (%.0f EUR)",
+          rp.hours, rp.fuel_l, rp.fuel_cost);
+    textf(app, 36, TOPBAR_H + 128, col_text(app), "Pedaggi stimati %.0f EUR | usura %.0f EUR",
+          rp.toll_est, rp.wear_cost);
+    textf(app, 36, TOPBAR_H + 150, col_text(app), "Ricavo stimato %.0f EUR | profitto %.0f EUR",
+          rp.revenue, rp.profit);
+    text(app, 36, TOPBAR_H + 176, col_muted(app),
+         "Stime dichiarate, non dati economia ETS2 reali.");
+    char buf[256];
+    snprintf(buf, sizeof(buf), "Carico: %.0f t  [+/-]", app->cargo_tonnes);
+    if (button(app, 36, TOPBAR_H + 200, 210, 32, buf, false, clicked))
+        app->cargo_tonnes = app->cargo_tonnes >= 25 ? 5 : app->cargo_tonnes + 5;
+    snprintf(buf, sizeof(buf), "Consumo: %.0f L/100km", app->consumption);
+    if (button(app, 256, TOPBAR_H + 200, 218, 32, buf, false, clicked))
+        app->consumption = app->consumption >= 40 ? 24 : app->consumption + 4;
+    snprintf(buf, sizeof(buf), "Gasolio: %.2f EUR/L", app->fuel_price);
+    if (button(app, 36, TOPBAR_H + 242, 210, 32, buf, false, clicked))
+        app->fuel_price = app->fuel_price >= 2.2 ? 1.4 : app->fuel_price + 0.2;
+    if (button(app, 256, TOPBAR_H + 242, 218, 32, "Inverti rotta", true, clicked)) {
+        int t = app->city_from; app->city_from = app->city_to; app->city_to = t;
+    }
+    panel(app, w - 280.0f, TOPBAR_H + 18, 260, 44 + CITY_COUNT * 19.0f);
+    text(app, w - 262.0f, TOPBAR_H + 32, col_text(app), "CITTA' / POI");
+    for (int i = 0; i < CITY_COUNT; i++) {
+        float y = TOPBAR_H + 56 + i * 19.0f;
+        bool sel = i == app->city_from || i == app->city_to;
+        textf(app, w - 262.0f, y, sel ? (Col){255,170,60,255} : col_muted(app),
+              "%s (%s)%s", kCities[i].name, kCities[i].country,
+              i == app->city_from ? " [da]" : i == app->city_to ? " [a]" : "");
+        if (clicked && app->mouse_x >= w - 280 && app->mouse_y >= y - 3 &&
+            app->mouse_y < y + 16) {
+            if (SDL_GetModState() & SDL_KMOD_SHIFT) app->city_to = i;
+            else app->city_from = i;
+        }
+    }
+}
+
+static void draw_mod(App *app, int w, int h, bool clicked)
+{
+    set_col(app, col_bg(app));
+    SDL_RenderClear(app->renderer);
+    panel(app, 20, TOPBAR_H + 18, 560, h - TOPBAR_H - 90);
+    text(app, 36, TOPBAR_H + 32, col_text(app), "MOD MANAGER - cartella mod/");
+    textf(app, 36, TOPBAR_H + 54, col_muted(app),
+          "%d archivi | trascina .scs/.zip | ordine: priorita' crescente", app->mod_count);
+    if (app->mod_count == 0)
+        text(app, 36, TOPBAR_H + 84, col_muted(app),
+             "Nessuna mod in mod/: crea la cartella e metti .scs/.zip.");
+    for (int i = 0; i < app->mod_count && i < 22; i++) {
+        float y = TOPBAR_H + 84 + i * 30.0f;
+        ModEntry *me = &app->mods[i];
+        if (i == app->mod_selected) {
+            set_col(app, col_border(app));
+            SDL_FRect sel = {28, y - 4, 544, 28};
+            SDL_RenderFillRect(app->renderer, &sel);
+        }
+        textf(app, 36, y, me->enabled ? col_text(app) : col_muted(app),
+              "%s #%d %s", me->enabled ? "[x]" : "[ ]", me->priority, me->name);
+        if (me->manifest.parsed)
+            textf(app, 330, y, col_muted(app), "%s", me->manifest.category);
+        if (clicked && app->mouse_x >= 28 && app->mouse_x < 572 &&
+            app->mouse_y >= y - 4 && app->mouse_y < y + 24)
+            app->mod_selected = i;
+    }
+    float bx = 600;
+    panel(app, bx, TOPBAR_H + 18, w - bx - 20, 300);
+    text(app, bx+16, TOPBAR_H + 32, col_text(app), "DETTAGLIO MOD SELEZIONATA");
+    if (app->mod_count > 0) {
+        ModEntry *me = &app->mods[app->mod_selected];
+        textf(app, bx+16, TOPBAR_H + 58, col_text(app), "%s", me->name);
+        if (me->manifest.parsed) {
+            textf(app, bx+16, TOPBAR_H + 82, col_muted(app), "Nome: %s", me->manifest.display_name);
+            textf(app, bx+16, TOPBAR_H + 102, col_muted(app), "Autore: %s", me->manifest.author);
+            textf(app, bx+16, TOPBAR_H + 122, col_muted(app), "Categoria: %s", me->manifest.category);
+            textf(app, bx+16, TOPBAR_H + 142, col_muted(app), "Versione: %s", me->manifest.version);
+        } else {
+            text(app, bx+16, TOPBAR_H + 82, col_muted(app),
+                 "manifest.sii non letto (assente o deflate: limite dichiarato).");
+        }
+        if (button(app, bx+16, TOPBAR_H + 170, 200, 34,
+                   me->enabled ? "Disattiva" : "Attiva", true, clicked)) {
+            me->enabled = !me->enabled;
+            tools_mod_conflicts(app->mods, app->mod_count, app->conflicts, sizeof(app->conflicts));
+        }
+        if (button(app, bx+228, TOPBAR_H + 170, 150, 34, "Priorita' +", false, clicked))
+            me->priority++;
+        if (button(app, bx+390, TOPBAR_H + 170, 150, 34, "Priorita' -", false, clicked))
+            me->priority--;
+    }
+    if (button(app, bx+16, TOPBAR_H + 218, 260, 34, "Salva profilo mod", false, clicked)) {
+        bool ok = tools_profile_save("htool-mod-profile.txt", app->mods, app->mod_count);
+        snprintf(app->status, sizeof(app->status), ok ?
+                 "Profilo salvato: htool-mod-profile.txt" : "Errore salvataggio profilo.");
+    }
+    if (button(app, bx+288, TOPBAR_H + 218, 260, 34, "Carica profilo mod", false, clicked)) {
+        int n = tools_profile_load("htool-mod-profile.txt", app->mods, app->mod_count);
+        tools_mod_conflicts(app->mods, app->mod_count, app->conflicts, sizeof(app->conflicts));
+        snprintf(app->status, sizeof(app->status), "Profilo caricato: %d mod applicate.", n);
+    }
+    if (button(app, bx+16, TOPBAR_H + 262, 260, 34, "Riscansiona mod/", false, clicked))
+        scan_mod_folder(app);
+    panel(app, bx, TOPBAR_H + 336, w - bx - 20, 190);
+    text(app, bx+16, TOPBAR_H + 350, col_text(app), "CONFLITTI RILEVATI");
+    if (app->conflicts[0]) {
+        float y = TOPBAR_H + 376;
+        const char *p = app->conflicts;
+        while (*p && y < TOPBAR_H + 510) {
+            const char *eol = strchr(p, '\n');
+            char line[512];
+            size_t n = eol ? (size_t)(eol - p) : strlen(p);
+            if (n >= sizeof(line)) n = sizeof(line) - 1;
+            memcpy(line, p, n);
+            line[n] = 0;
+            text(app, bx+16, y, (Col){255,170,60,255}, line);
+            y += 20;
+            if (!eol) break;
+            p = eol + 1;
+        }
+    } else {
+        text(app, bx+16, TOPBAR_H + 376, col_muted(app),
+             "Nessun conflitto evidente (stessa categoria/nome).");
+    }
+    panel(app, bx, TOPBAR_H + 542, w - bx - 20, h - TOPBAR_H - 614);
+    textf(app, bx+16, TOPBAR_H + 556, col_text(app), "ARCHIVIO: %s",
+          app->archive_name[0] ? app->archive_name : "-");
+    text(app, bx+16, TOPBAR_H + 578, col_muted(app), app->archive_status);
+    text(app, bx+16, TOPBAR_H + 598, col_muted(app), app->sound_info.status);
+    int visible = (h - TOPBAR_H - 660) / 17;
+    for (int i = 0; i < visible; i++) {
+        int idx = app->mod_scroll + i;
+        if (idx >= app->entry_count) break;
+        textf(app, bx+16, TOPBAR_H + 622 + i * 17.0f, col_muted(app),
+              "%-64.64s %8u B", app->entries[idx].name, app->entries[idx].size);
+    }
+}
+
+static void draw_tools(App *app, int w, int h, bool clicked)
+{
+    set_col(app, col_bg(app));
+    SDL_RenderClear(app->renderer);
+    float cw = (w - 80) / 3.0f;
+    /* telemetry */
+    panel(app, 20, TOPBAR_H + 18, cw, 330);
+    text(app, 36, TOPBAR_H + 32, col_text(app), "TELEMETRIA SIMULATA");
+    textf(app, 36, TOPBAR_H + 58, col_muted(app), "Motore %s | W/S gas/freno, E avvia",
+          app->telemetry.engine_on ? "acceso" : "spento");
+    bar_gauge(app, 36, TOPBAR_H + 88, cw - 32, app->telemetry.speed_kmh / 125.0f, "Velocita'");
+    textf(app, 36, TOPBAR_H + 126, col_text(app), "%.0f km/h", app->telemetry.speed_kmh);
+    bar_gauge(app, 36, TOPBAR_H + 152, cw - 32, app->telemetry.rpm / 2400.0f, "Giri motore");
+    textf(app, 36, TOPBAR_H + 190, col_text(app), "%.0f rpm | marcia %d",
+          app->telemetry.rpm, app->telemetry.gear);
+    bar_gauge(app, 36, TOPBAR_H + 216, cw - 32, app->telemetry.fuel_l / 600.0f, "Carburante");
+    textf(app, 36, TOPBAR_H + 254, col_text(app), "%.0f L | danni %.1f%% | %.1f km",
+          app->telemetry.fuel_l, app->telemetry.damage_pct, app->telemetry.odometer_km);
+    if (button(app, 36, TOPBAR_H + 284, 200, 34,
+               app->telemetry.engine_on ? "Spegni motore" : "Avvia motore", true, clicked))
+        app->telemetry.engine_on = !app->telemetry.engine_on;
+    if (button(app, 248, TOPBAR_H + 284, 170, 34, "Ripara + pieno", false, clicked)) {
+        app->telemetry.damage_pct = 0;
+        app->telemetry.fuel_l = 600;
+    }
+    /* cargo market */
+    float x2 = 40 + cw;
+    panel(app, x2, TOPBAR_H + 18, cw, 330);
+    text(app, x2+16, TOPBAR_H + 32, col_text(app), "MERCATO CARICHI SIMULATO");
+    for (int i = 0; i < app->job_count; i++) {
+        float y = TOPBAR_H + 58 + i * 25.0f;
+        if (i == app->job_selected) {
+            set_col(app, col_border(app));
+            SDL_FRect sel = {x2+8, y-3, cw-16, 24};
+            SDL_RenderFillRect(app->renderer, &sel);
+        }
+        textf(app, x2+16, y, col_text(app), "%s %s>%s %.0ft %.0fEUR",
+              app->jobs[i].cargo, app->jobs[i].from, app->jobs[i].to,
+              app->jobs[i].tonnes, app->jobs[i].payout);
+        if (clicked && app->mouse_x >= x2 && app->mouse_x < x2+cw &&
+            app->mouse_y >= y-3 && app->mouse_y < y+21)
+            app->job_selected = i;
+    }
+    if (button(app, x2+16, TOPBAR_H + 284, 220, 34, "Accetta carico", true, clicked) &&
+        app->job_count > 0) {
+        CargoJob *j = &app->jobs[app->job_selected];
+        app->cargo_tonnes = j->tonnes;
+        for (int i = 0; i < CITY_COUNT; i++) {
+            if (strcmp(kCities[i].name, j->from) == 0) app->city_from = i;
+            if (strcmp(kCities[i].name, j->to) == 0) app->city_to = i;
+        }
+        app->mode = MODE_MAP;
+        snprintf(app->status, sizeof(app->status),
+                 "Carico accettato: %s, rotta impostata in mappa.", j->cargo);
+    }
+    /* benchmark */
+    float x3 = 60 + cw * 2;
+    panel(app, x3, TOPBAR_H + 18, cw, 330);
+    text(app, x3+16, TOPBAR_H + 32, col_text(app), "BENCHMARK RTX 4060 LAPTOP");
+    text(app, x3+16, TOPBAR_H + 54, col_muted(app), "FPS stimati, non misurati su ETS2.");
+    for (int i = 0; i < kBenchProfileCount; i++) {
+        float y = TOPBAR_H + 82 + i * 27.0f;
+        if (i == app->bench_selected) {
+            set_col(app, col_border(app));
+            SDL_FRect sel = {x3+8, y-3, cw-16, 25};
+            SDL_RenderFillRect(app->renderer, &sel);
+        }
+        textf(app, x3+16, y, col_text(app), "%s %dx%d MSAA%d %s ~%d FPS",
+              kBenchProfiles[i].name, kBenchProfiles[i].width,
+              kBenchProfiles[i].height, kBenchProfiles[i].msaa,
+              kBenchProfiles[i].scaling, kBenchProfiles[i].est_fps_4060);
+        if (clicked && app->mouse_x >= x3 && app->mouse_x < x3+cw &&
+            app->mouse_y >= y-3 && app->mouse_y < y+22)
+            app->bench_selected = i;
+    }
+    if (button(app, x3+16, TOPBAR_H + 284, 260, 34, "Applica qualita' HTool", false, clicked)) {
+        app->scene.quality = app->bench_selected < 2 ? 1 : app->bench_selected < 4 ? 2 : 3;
+        snprintf(app->status, sizeof(app->status), "Profilo %s applicato alla qualita' HTool.",
+                 kBenchProfiles[app->bench_selected].name);
+    }
+    /* save inspector + sound + project */
+    panel(app, 20, TOPBAR_H + 366, cw, 250);
+    text(app, 36, TOPBAR_H + 380, col_text(app), "SAVE / PROFILE INSPECTOR");
+    text(app, 36, TOPBAR_H + 406, col_muted(app),
+         app->save_info.status[0] ? app->save_info.status : "Non ancora scansionato.");
+    if (app->save_info.newest[0])
+        textf(app, 36, TOPBAR_H + 428, col_muted(app), "Piu' recente: %.52s", app->save_info.newest);
+    if (button(app, 36, TOPBAR_H + 458, 250, 34, "Scansiona profiles/", false, clicked)) {
+        tools_inspect_saves("profiles", &app->save_info);
+        snprintf(app->status, sizeof(app->status), "%s", app->save_info.status);
+    }
+    if (button(app, 36, TOPBAR_H + 502, 250, 34, "Backup profiles/", true, clicked)) {
+        char st[256];
+        tools_backup_folder("profiles", "profiles-backup-htool", st, sizeof(st));
+        snprintf(app->status, sizeof(app->status), "%s", st);
+    }
+    text(app, 36, TOPBAR_H + 552, col_muted(app),
+         "Sola lettura; backup copia file <64MB, tetto 512MB.");
+    panel(app, x2, TOPBAR_H + 366, cw, 250);
+    text(app, x2+16, TOPBAR_H + 380, col_text(app), "SOUND MOD INSPECTOR");
+    text(app, x2+16, TOPBAR_H + 406, col_muted(app),
+         app->sound_info.status[0] ? app->sound_info.status :
+         "Trascina una mod audio .scs/.zip per contare wav/ogg/mp3.");
+    textf(app, x2+16, TOPBAR_H + 436, col_text(app), "WAV %d | OGG %d | MP3 %d",
+          app->sound_info.wav, app->sound_info.ogg, app->sound_info.mp3);
+    text(app, x2+16, TOPBAR_H + 470, col_muted(app),
+         "Nessuna riproduzione: ispezione struttura archivio.");
+    panel(app, x3, TOPBAR_H + 366, cw, 250);
+    text(app, x3+16, TOPBAR_H + 380, col_text(app), "PROGETTO HTOOL");
+    if (button(app, x3+16, TOPBAR_H + 410, 260, 34, "Esporta progetto JSON", true, clicked)) {
+        ProjectState p = {{app->scene.cab_color[0], app->scene.cab_color[1],
+                           app->scene.cab_color[2]},
+                          app->scene.trailer_type, app->scene.spoiler, app->scene.bullbar,
+                          app->scene.roof_lights, app->scene.side_skirts,
+                          app->city_from, app->city_to, app->scene.quality, "Noir"};
+        snprintf(p.theme, sizeof(p.theme), "%s", app->theme ? "Paper" : "Noir");
+        bool ok = tools_project_export("htool-project.json", &p);
+        snprintf(app->status, sizeof(app->status), ok ?
+                 "Progetto esportato: htool-project.json" : "Errore export progetto.");
+    }
+    if (button(app, x3+16, TOPBAR_H + 454, 260, 34, "Importa progetto JSON", false, clicked)) {
+        ProjectState p;
+        memset(&p, 0, sizeof(p));
+        if (tools_project_import("htool-project.json", &p)) {
+            memcpy(app->scene.cab_color, p.cab_color, sizeof(p.cab_color));
+            app->scene.trailer_type = p.trailer_type % 4;
+            app->scene.spoiler = p.spoiler; app->scene.bullbar = p.bullbar;
+            app->scene.roof_lights = p.roof_lights; app->scene.side_skirts = p.side_skirts;
+            if (p.city_from >= 0 && p.city_from < CITY_COUNT) app->city_from = p.city_from;
+            if (p.city_to >= 0 && p.city_to < CITY_COUNT) app->city_to = p.city_to;
+            app->scene.quality = p.quality % 4;
+            app->theme = strcmp(p.theme, "Paper") == 0 ? 1 : 0;
+            snprintf(app->status, sizeof(app->status), "Progetto importato.");
+        } else snprintf(app->status, sizeof(app->status), "htool-project.json non trovato/valido.");
+    }
+    if (button(app, x3+16, TOPBAR_H + 498, 260, 34,
+               app->theme ? "Tema: Paper" : "Tema: Noir", false, clicked))
+        app->theme = !app->theme;
+    /* global search */
+    panel(app, 20, TOPBAR_H + 634, w - 40, h - TOPBAR_H - 706);
+    textf(app, 36, TOPBAR_H + 648, col_text(app),
+          "RICERCA GLOBALE (Ctrl+K): %s%s", app->search, app->search_active ? "|" : "");
+    if (app->search[0]) {
+        float y = TOPBAR_H + 676;
+        for (int i = 0; i < CITY_COUNT && y < h - 90; i++)
+            if (SDL_strcasestr(kCities[i].name, app->search)) {
+                textf(app, 36, y, col_muted(app), "Citta': %s (%s) - click imposta partenza",
+                      kCities[i].name, kCities[i].country);
+                if (clicked && app->mouse_y >= y-3 && app->mouse_y < y+16 &&
+                    app->mouse_x < 700) {
+                    app->city_from = i;
+                    app->mode = MODE_MAP;
+                }
+                y += 20;
+            }
+        static const char *tool_names[] = {
+            "Configuratore camion 3D", "Route planner", "Mod manager",
+            "Telemetria", "Mercato carichi", "Benchmark RTX 4060",
+            "Save inspector", "Sound inspector", "Paintjob editor", "Mappa Europa 3D"};
+        for (int i = 0; i < 10 && y < h - 90; i++)
+            if (SDL_strcasestr(tool_names[i], app->search)) {
+                textf(app, 36, y, col_muted(app), "Tool: %s", tool_names[i]);
+                y += 20;
+            }
+        for (int i = 0; i < app->mod_count && y < h - 90; i++)
+            if (SDL_strcasestr(app->mods[i].name, app->search)) {
+                textf(app, 36, y, col_muted(app), "Mod: %s", app->mods[i].name);
+                y += 20;
+            }
+    }
+}
+
+static void paint_stamp(App *app, int cx, int cy)
+{
+    for (int y = -app->brush; y <= app->brush; y++)
+        for (int x = -app->brush; x <= app->brush; x++) {
+            int px = cx + x, py = cy + y;
+            if (px < 0 || py < 0 || px >= PAINT_W || py >= PAINT_H) continue;
+            unsigned char *d = app->paint + (py * PAINT_W + px) * 4;
+            d[0] = (unsigned char)(app->paint_color[0] * 255);
+            d[1] = (unsigned char)(app->paint_color[1] * 255);
+            d[2] = (unsigned char)(app->paint_color[2] * 255);
+            d[3] = 255;
+        }
+}
+static void draw_paint(App *app, int w, int h, bool clicked)
+{
+    set_col(app, col_bg(app));
+    SDL_RenderClear(app->renderer);
+    float cw = w - 420.0f, ch = cw * PAINT_H / PAINT_W;
+    if (ch > h - TOPBAR_H - 150) { ch = h - TOPBAR_H - 150; cw = ch * PAINT_W / PAINT_H; }
+    float ox = 24, oy = TOPBAR_H + 70;
+    SDL_Surface *surf = SDL_CreateSurfaceFrom(PAINT_W, PAINT_H, SDL_PIXELFORMAT_RGBA32,
+                                              app->paint, PAINT_W * 4);
+    if (surf) {
+        SDL_Texture *tex = SDL_CreateTextureFromSurface(app->renderer, surf);
+        SDL_DestroySurface(surf);
+        if (tex) {
+            SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_NEAREST);
+            SDL_FRect dst = {ox, oy, cw, ch};
+            SDL_RenderTexture(app->renderer, tex, NULL, &dst);
+            SDL_DestroyTexture(tex);
+        }
+    }
+    set_col(app, col_border(app));
+    SDL_FRect frame = {ox, oy, cw, ch};
+    SDL_RenderRect(app->renderer, &frame);
+    text(app, 24, TOPBAR_H + 24, col_text(app),
+         "PAINTJOB EDITOR - dipingi la fiancata rimorchio (512x256)");
+    text(app, 24, TOPBAR_H + 46, col_muted(app),
+         "Trascina sul canvas. Export PNG/DDS non compresso per mod.");
+    if (app->painting && app->mouse_x >= ox && app->mouse_x < ox+cw &&
+        app->mouse_y >= oy && app->mouse_y < oy+ch) {
+        int px = (int)((app->mouse_x - ox) / cw * PAINT_W);
+        int py = (int)((app->mouse_y - oy) / ch * PAINT_H);
+        paint_stamp(app, px, py);
+    }
+    float px2 = ox + cw + 24;
+    panel(app, px2, TOPBAR_H + 70, 340, 520);
+    text(app, px2+18, TOPBAR_H + 86, col_text(app), "STRUMENTI PAINTJOB");
+    for (int i = 0; i < 8; i++) {
+        float x = px2 + 18 + i * 38;
+        SDL_FRect sw = {x, TOPBAR_H + 116, 32, 32};
+        SDL_SetRenderDrawColor(app->renderer, (Uint8)(kCabColors[i][0]*255),
+                               (Uint8)(kCabColors[i][1]*255),
+                               (Uint8)(kCabColors[i][2]*255), 255);
+        SDL_RenderFillRect(app->renderer, &sw);
+        if (clicked && app->mouse_x >= x && app->mouse_x < x+32 &&
+            app->mouse_y >= TOPBAR_H+116 && app->mouse_y < TOPBAR_H+148)
+            memcpy(app->paint_color, kCabColors[i], sizeof(app->paint_color));
+    }
+    char buf[128];
+    snprintf(buf, sizeof(buf), "Pennello: %d px >", app->brush * 2 + 1);
+    if (button(app, px2+18, TOPBAR_H + 166, 304, 34, buf, false, clicked))
+        app->brush = app->brush >= 16 ? 2 : app->brush * 2;
+    if (button(app, px2+18, TOPBAR_H + 210, 304, 34, "Striscia decal", false, clicked)) {
+        float saved[3];
+        memcpy(saved, app->paint_color, sizeof(saved));
+        for (int x = 0; x < PAINT_W; x++)
+            for (int y = 100; y < 150; y++) {
+                unsigned char *d = app->paint + (y * PAINT_W + x) * 4;
+                d[0]=(unsigned char)(saved[0]*255); d[1]=(unsigned char)(saved[1]*255);
+                d[2]=(unsigned char)(saved[2]*255); d[3]=255;
+            }
+    }
+    if (button(app, px2+18, TOPBAR_H + 254, 304, 34, "Testo HTOOL decal", false, clicked)) {
+        /* block letters H T O O L from rectangles */
+        static const int letters[5][7] = {
+            {1,1,1,1,1,1,1},{7,2,2,2,2,2,2},{7,5,5,5,5,5,7},
+            {7,5,5,5,5,5,7},{4,4,4,4,4,4,7}};
+        for (int li = 0; li < 5; li++)
+            for (int row = 0; row < 7; row++)
+                for (int col = 0; col < 3; col++)
+                    if (letters[li][row] & (4 >> col))
+                        for (int yy = 0; yy < 10; yy++)
+                            for (int xx = 0; xx < 10; xx++) {
+                                int X = 120 + li * 52 + col * 12 + xx;
+                                int Y = 36 + row * 12 + yy;
+                                if (X < PAINT_W && Y < PAINT_H) {
+                                    unsigned char *d = app->paint + (Y*PAINT_W+X)*4;
+                                    d[0]=(unsigned char)(app->paint_color[0]*255);
+                                    d[1]=(unsigned char)(app->paint_color[1]*255);
+                                    d[2]=(unsigned char)(app->paint_color[2]*255);
+                                    d[3]=255;
+                                }
+                            }
+    }
+    if (button(app, px2+18, TOPBAR_H + 298, 304, 34, "Pulisci canvas", false, clicked)) {
+        for (int i = 0; i < PAINT_W * PAINT_H; i++) {
+            app->paint[i*4] = 235; app->paint[i*4+1] = 236;
+            app->paint[i*4+2] = 238; app->paint[i*4+3] = 255;
+        }
+    }
+    if (button(app, px2+18, TOPBAR_H + 352, 304, 36, "Esporta PNG", true, clicked)) {
+        bool ok = tools_write_png("htool-paintjob.png", app->paint, PAINT_W, PAINT_H);
+        snprintf(app->status, sizeof(app->status), ok ?
+                 "Paintjob esportato: htool-paintjob.png" : "Errore export PNG.");
+    }
+    if (button(app, px2+18, TOPBAR_H + 398, 304, 36, "Esporta DDS", false, clicked)) {
+        bool ok = tools_write_dds("htool-paintjob.dds", app->paint, PAINT_W, PAINT_H);
+        snprintf(app->status, sizeof(app->status), ok ?
+                 "Paintjob esportato: htool-paintjob.dds (BGRA non compresso)" :
+                 "Errore export DDS.");
+    }
+    if (button(app, px2+18, TOPBAR_H + 444, 304, 36, "Applica colore a rimorchio", false, clicked)) {
+        memcpy(app->scene.trailer_color, app->paint_color, sizeof(app->paint_color));
+        app->mode = MODE_VIEWER;
+        snprintf(app->status, sizeof(app->status), "Colore paintjob applicato al rimorchio 3D.");
+    }
+    text(app, px2+18, TOPBAR_H + 500, col_muted(app),
+         "DDS non compresso: converti in BC7 per");
+    text(app, px2+18, TOPBAR_H + 520, col_muted(app),
+         "la mod finale con i tool SCS/Blender.");
+}
+
+static void draw_topbar(App *app, int w, bool clicked)
+{
+    set_col(app, col_bg(app));
+    SDL_FRect bar = {0, 0, (float)w, TOPBAR_H};
+    SDL_RenderFillRect(app->renderer, &bar);
+    set_col(app, col_border(app));
+    SDL_FRect line = {0, TOPBAR_H - 1, (float)w, 1};
+    SDL_RenderFillRect(app->renderer, &line);
+    text(app, 20, 20, col_text(app), "HTOOL");
+    text(app, 76, 20, col_muted(app), "ETS2 MODDING TOOLKIT");
+    static const char *tabs[5] = {"1 Camion 3D", "2 Mappa 3D", "3 Mod",
+                                  "4 Tools", "5 Paintjob"};
+    for (int i = 0; i < 5; i++) {
+        float x = 330.0f + i * 168.0f;
+        if (button(app, x, 10, 156, 32, tabs[i], (int)app->mode == i, clicked)) {
+            app->mode = (Mode)i;
+            if (app->mode == MODE_MOD) scan_mod_folder(app);
+        }
+    }
+    text(app, w - 250.0f, 20, col_muted(app), "Ctrl+K cerca  H aiuto  ESC esci");
+}
+static void draw_status(App *app, int w, int h)
+{
+    set_col(app, col_bg(app));
+    SDL_FRect bar = {0, h - 34.0f, (float)w, 34};
+    SDL_RenderFillRect(app->renderer, &bar);
+    set_col(app, col_border(app));
+    SDL_FRect line = {0, h - 34.0f, (float)w, 1};
+    SDL_RenderFillRect(app->renderer, &line);
+    text(app, 20, h - 22.0f, col_muted(app), app->status);
+}
+static void draw_help(App *app, int w, int h)
+{
+    SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(app->renderer, 5, 5, 6, 232);
+    SDL_FRect bg = {0, 0, (float)w, (float)h};
+    SDL_RenderFillRect(app->renderer, &bg);
+    SDL_SetRenderDrawBlendMode(app->renderer, SDL_BLENDMODE_NONE);
+    static const char *lines[] = {
+        "HTOOL - AIUTO", "",
+        "1..5 .............. Camion 3D / Mappa 3D / Mod / Tools / Paintjob",
+        "Trascina ........... Ruota camera o mappa, dipingi in Paintjob",
+        "Rotella ............ Zoom camera/mappa, scorri elenco mod",
+        "W A S D ............ Guida camion (modalita' Guida) / gas-freno telemetria",
+        "C .................. Camera orbitale/guida/cabina",
+        "E .................. Avvia/spegni motore telemetria",
+        "L .................. Fari on/off",
+        "Shift+click mappa .. Imposta destinazione",
+        "Ctrl+K ............. Ricerca globale (Tools)",
+        "Drag & drop ........ .obj sul turntable, .scs/.zip nello scanner",
+        "H / ESC ............ Aiuto / esci", "",
+        "Formati nativi ETS2 PMD/PMG, settori mappa, .scs hash: non supportati.",
+        "Stime economia/benchmark/telemetria: simulate e dichiarate.",
+    };
+    for (size_t i = 0; i < sizeof(lines)/sizeof(lines[0]); i++)
+        text(app, w*0.5f - 320, h*0.5f - 170 + (float)i * 24,
+             i == 0 ? (Col){255,255,255,255} : (Col){220,220,226,255}, lines[i]);
+}
+
+static void update(App *app, float dt)
+{
+    app->time_s += dt;
+    float throttle = app->keys[SDL_SCANCODE_W] ? 1.0f : 0.0f;
+    float brake = app->keys[SDL_SCANCODE_S] ? 1.0f : 0.0f;
+    tools_telemetry_step(&app->telemetry, dt, throttle, brake);
+    if (app->cam.mode == 1) {
+        float steer_target = 0;
+        if (app->keys[SDL_SCANCODE_A]) steer_target = 0.45f;
+        if (app->keys[SDL_SCANCODE_D]) steer_target = -0.45f;
+        app->scene.steer += (steer_target - app->scene.steer) * fminf(1, dt * 6);
+        float v = app->telemetry.speed_kmh / 3.6f;
+        if (app->keys[SDL_SCANCODE_S] && app->telemetry.speed_kmh < 1) v = -2.5f;
+        app->scene.truck_yaw += app->scene.steer * v * dt / 4.2f;
+        app->scene.truck_x += sinf(app->scene.truck_yaw) * v * dt;
+        app->scene.truck_z += cosf(app->scene.truck_yaw) * v * dt;
+        app->scene.truck_x = clampf(app->scene.truck_x, -60, 60);
+        app->scene.truck_z = clampf(app->scene.truck_z, -60, 60);
+        app->scene.wheel_rot += v * dt / 0.52f;
+    } else {
+        app->scene.steer *= fmaxf(0, 1 - dt * 3);
+    }
+}
+
+static void handle_event(App *app, const SDL_Event *e, int w, int h, bool *clicked)
 {
     switch (e->type) {
-    case SDL_EVENT_QUIT:
-        app->running = false;
-        break;
-
+    case SDL_EVENT_QUIT: app->running = false; break;
     case SDL_EVENT_DROP_FILE:
-        if (e->drop.data) app_open_file(app, e->drop.data);
+        if (e->drop.data) open_file(app, e->drop.data);
         break;
-
-    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_TEXT_INPUT:
+        if (app->search_active) {
+            size_t used = strlen(app->search);
+            snprintf(app->search + used, sizeof(app->search) - used, "%s", e->text.text);
+        }
+        break;
+    case SDL_EVENT_KEY_DOWN: {
+        SDL_Scancode sc = e->key.scancode;
+        if (sc < 512) app->keys[sc] = true;
+        if ((e->key.mod & SDL_KMOD_CTRL) && e->key.key == SDLK_K) {
+            app->mode = MODE_TOOLS;
+            app->search_active = true;
+            SDL_StartTextInput(app->window);
+            break;
+        }
+        if (app->search_active) {
+            if (e->key.key == SDLK_BACKSPACE) {
+                size_t n = strlen(app->search);
+                if (n) app->search[n-1] = 0;
+            } else if (e->key.key == SDLK_RETURN || e->key.key == SDLK_ESCAPE) {
+                app->search_active = false;
+                SDL_StopTextInput(app->window);
+            }
+            break;
+        }
         switch (e->key.key) {
         case SDLK_ESCAPE: app->running = false; break;
         case SDLK_1: app->mode = MODE_VIEWER; break;
         case SDLK_2: app->mode = MODE_MAP; break;
-        case SDLK_3:
-            app->mode = MODE_MOD;
-            scan_mod_folder(app);
-            break;
+        case SDLK_3: app->mode = MODE_MOD; scan_mod_folder(app); break;
+        case SDLK_4: app->mode = MODE_TOOLS; break;
+        case SDLK_5: app->mode = MODE_PAINT; break;
         case SDLK_H: app->show_help = !app->show_help; break;
-        case SDLK_R: app_reset_view(app); break;
-        case SDLK_F:
-            app->wireframe = !app->wireframe;
-            snprintf(app->status, sizeof(app->status), "Wireframe: %s",
-                     app->wireframe ? "attivo" : "disattivo");
+        case SDLK_C: app->cam.mode = (app->cam.mode + 1) % 3; break;
+        case SDLK_L: app->scene.headlights = !app->scene.headlights; break;
+        case SDLK_E: app->telemetry.engine_on = !app->telemetry.engine_on; break;
+        case SDLK_R:
+            app->cam.yaw = 0.75f; app->cam.pitch = 0.42f; app->cam.distance = 17;
+            app->map.yaw = 0; app->map.pitch = 0.95f; app->map.distance = 115;
+            app->map.pan_x = 0; app->map.pan_z = 0;
+            app->scene.truck_x = 0; app->scene.truck_z = 0; app->scene.truck_yaw = 0.35f;
             break;
-        case SDLK_TAB:
-            app->mode = (Mode)(((int)app->mode + 1) % 3);
-            if (app->mode == MODE_MOD) scan_mod_folder(app);
-            break;
-        case SDLK_LEFT:
-            if (app->mode == MODE_VIEWER) app->yaw -= 0.12f;
-            else if (app->mode == MODE_MAP) app->map_pan_x += 24.0f;
-            break;
-        case SDLK_RIGHT:
-            if (app->mode == MODE_VIEWER) app->yaw += 0.12f;
-            else if (app->mode == MODE_MAP) app->map_pan_x -= 24.0f;
-            break;
-        case SDLK_UP:
-            if (app->mode == MODE_VIEWER)
-                app->pitch = clampf(app->pitch - 0.08f, -1.4f, 1.4f);
-            else if (app->mode == MODE_MAP) app->map_pan_y += 24.0f;
-            else if (app->mode == MODE_MOD && app->mod_scroll > 0) app->mod_scroll--;
-            break;
-        case SDLK_DOWN:
-            if (app->mode == MODE_VIEWER)
-                app->pitch = clampf(app->pitch + 0.08f, -1.4f, 1.4f);
-            else if (app->mode == MODE_MAP) app->map_pan_y -= 24.0f;
-            else if (app->mode == MODE_MOD) app->mod_scroll++;
-            break;
+        case SDLK_TAB: app->mode = (Mode)(((int)app->mode + 1) % 5); break;
         default: break;
         }
         break;
-
-    case SDL_EVENT_MOUSE_BUTTON_DOWN: {
-        float mx = e->button.x, my = e->button.y;
-        if (my < TOPBAR_H && e->button.button == SDL_BUTTON_LEFT) {
-            for (int i = 0; i < 3; i++) {
-                float x = 330.0f + i * 170.0f;
-                if (mx >= x - 8 && mx < x + 142) {
-                    app->mode = (Mode)i;
-                    if (app->mode == MODE_MOD) scan_mod_folder(app);
+    }
+    case SDL_EVENT_KEY_UP:
+        if (e->key.scancode < 512) app->keys[e->key.scancode] = false;
+        break;
+    case SDL_EVENT_MOUSE_MOTION:
+        app->mouse_x = e->motion.x;
+        app->mouse_y = e->motion.y;
+        if (app->dragging) {
+            float dx = e->motion.x - app->last_mx;
+            float dy = e->motion.y - app->last_my;
+            if (app->mode == MODE_VIEWER) {
+                app->cam.yaw -= dx * 0.008f;
+                app->cam.pitch = clampf(app->cam.pitch + dy * 0.006f, -0.2f, 1.35f);
+            } else if (app->mode == MODE_MAP) {
+                if (SDL_GetModState() & SDL_KMOD_CTRL) {
+                    app->map.yaw -= dx * 0.008f;
+                    app->map.pitch = clampf(app->map.pitch + dy * 0.006f, 0.25f, 1.45f);
+                } else {
+                    app->map.pan_x -= dx * app->map.distance / 900.0f;
+                    app->map.pan_z -= dy * app->map.distance / 900.0f;
                 }
             }
-            break;
+            app->last_mx = e->motion.x;
+            app->last_my = e->motion.y;
         }
-        if (app->mode == MODE_VIEWER && e->button.button == SDL_BUTTON_LEFT) {
-            app->dragging = true;
-            app->last_mouse_x = mx;
-            app->last_mouse_y = my;
-        } else if (app->mode == MODE_MAP) {
-            int city = -1;
-            if (mx >= w - 216.0f && my >= TOPBAR_H + 44) {
-                int row = (int)((my - (TOPBAR_H + 44)) / 20.0f);
-                if (row >= 0 && row < CITY_COUNT) city = row;
-            }
-            if (city < 0) city = nearest_city(app, mx, my, w, h);
-            if (city >= 0 && e->button.button == SDL_BUTTON_LEFT)
-                app->city_from = city;
-            else if (city >= 0 && e->button.button == SDL_BUTTON_RIGHT)
-                app->city_to = city;
-            else if (e->button.button == SDL_BUTTON_LEFT) {
-                app->map_dragging = true;
-                app->last_mouse_x = mx;
-                app->last_mouse_y = my;
+        break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        app->mouse_x = e->button.x;
+        app->mouse_y = e->button.y;
+        if (e->button.button == SDL_BUTTON_LEFT) {
+            *clicked = true;
+            if (app->mode == MODE_PAINT) app->painting = true;
+            if ((app->mode == MODE_VIEWER && app->mouse_x < w - 340) ||
+                app->mode == MODE_MAP) {
+                app->dragging = true;
+                app->last_mx = e->button.x;
+                app->last_my = e->button.y;
             }
         }
         break;
-    }
-
     case SDL_EVENT_MOUSE_BUTTON_UP:
         app->dragging = false;
-        app->map_dragging = false;
+        app->painting = false;
         break;
-
-    case SDL_EVENT_MOUSE_MOTION:
-        if (app->dragging && app->mode == MODE_VIEWER) {
-            app->yaw += (e->motion.x - app->last_mouse_x) * 0.01f;
-            app->pitch = clampf(app->pitch + (e->motion.y - app->last_mouse_y) * 0.01f,
-                                -1.4f, 1.4f);
-            app->last_mouse_x = e->motion.x;
-            app->last_mouse_y = e->motion.y;
-        } else if (app->map_dragging && app->mode == MODE_MAP) {
-            app->map_pan_x += e->motion.x - app->last_mouse_x;
-            app->map_pan_y += e->motion.y - app->last_mouse_y;
-            app->last_mouse_x = e->motion.x;
-            app->last_mouse_y = e->motion.y;
-        }
-        break;
-
     case SDL_EVENT_MOUSE_WHEEL:
-        if (app->mode == MODE_VIEWER) {
-            app->distance = clampf(app->distance * (e->wheel.y > 0 ? 0.9f : 1.1f),
-                                   app->model.radius * 0.6f, app->model.radius * 12.0f);
-        } else if (app->mode == MODE_MAP) {
-            app->map_scale = clampf(app->map_scale * (e->wheel.y > 0 ? 1.12f : 0.89f),
-                                    8.0f, 140.0f);
-        } else if (app->mode == MODE_MOD) {
+        if (app->mode == MODE_VIEWER)
+            app->cam.distance = clampf(app->cam.distance * (e->wheel.y > 0 ? 0.9f : 1.1f), 6, 45);
+        else if (app->mode == MODE_MAP)
+            app->map.distance = clampf(app->map.distance * (e->wheel.y > 0 ? 0.9f : 1.1f), 35, 220);
+        else if (app->mode == MODE_MOD) {
             app->mod_scroll -= (int)e->wheel.y * 3;
             if (app->mod_scroll < 0) app->mod_scroll = 0;
         }
         break;
-
-    default:
-        break;
+    default: break;
     }
+    (void)h;
 }
 
-/* ------------------------------------------------------------------ */
-/* Frame                                                               */
-/* ------------------------------------------------------------------ */
-static void app_frame(void *userdata)
+static void frame_draw(App *app, bool clicked)
 {
-    App *app = (App *)userdata;
     int w = WINDOW_W, h = WINDOW_H;
     SDL_GetWindowSize(app->window, &w, &h);
-
-    SDL_Event e;
-    while (SDL_PollEvent(&e))
-        app_handle_event(app, &e, w, h);
-
-    SDL_Renderer *r = app->renderer;
-    SDL_SetRenderDrawColor(r, 18, 22, 30, 255);
-    SDL_RenderClear(r);
-
-    if (app->mode == MODE_VIEWER) {
-        draw_grid(app, w, h);
-        draw_model(app, w, h);
-        char buf[512];
-        SDL_SetRenderDrawColor(r, 235, 238, 245, 255);
-        snprintf(buf, sizeof(buf), "%s", app->model.name);
-        SDL_RenderDebugText(r, 24, TOPBAR_H + 20, buf);
-        SDL_SetRenderDrawColor(r, 160, 170, 190, 255);
-        snprintf(buf, sizeof(buf),
-                 "%d vertici | %d triangoli | trascina: ruota | rotella: zoom",
-                 app->model.vert_count, app->model.tri_count);
-        SDL_RenderDebugText(r, 24, TOPBAR_H + 40, buf);
-    } else if (app->mode == MODE_MAP) {
-        draw_map(app, w, h);
-    } else {
-        draw_mod_panel(app, w, h);
+    switch (app->mode) {
+    case MODE_VIEWER: draw_viewer(app, w, h, clicked); break;
+    case MODE_MAP: draw_map(app, w, h, clicked); break;
+    case MODE_MOD: draw_mod(app, w, h, clicked); break;
+    case MODE_TOOLS: draw_tools(app, w, h, clicked); break;
+    case MODE_PAINT: draw_paint(app, w, h, clicked); break;
     }
-
-    draw_topbar(app, w);
+    draw_topbar(app, w, clicked);
     draw_status(app, w, h);
     if (app->show_help) draw_help(app, w, h);
+}
+static void frame(App *app, bool clicked)
+{
+    frame_draw(app, clicked);
+    SDL_RenderPresent(app->renderer);
+}
 
-    SDL_RenderPresent(r);
-#ifndef __EMSCRIPTEN__
-    SDL_Delay(8); /* ~120 fps max, niente busy loop */
-#endif
+static void app_init_state(App *app)
+{
+    memset(app, 0, sizeof(*app));
+    app->running = true;
+    app->mode = MODE_VIEWER;
+    app->city_from = 1; app->city_to = 0;
+    app->fuel_price = 1.75; app->consumption = 32; app->cargo_tonnes = 20;
+    app->scene.cab_color[0] = 0.75f; app->scene.cab_color[1] = 0.10f;
+    app->scene.cab_color[2] = 0.12f;
+    app->scene.trailer_color[0] = 0.93f; app->scene.trailer_color[1] = 0.94f;
+    app->scene.trailer_color[2] = 0.96f;
+    app->scene.trailer_type = 0;
+    app->scene.spoiler = true; app->scene.roof_lights = true;
+    app->scene.side_skirts = true; app->scene.headlights = true;
+    app->scene.quality = 2; app->scene.shadows = true; app->scene.fog = true;
+    app->scene.truck_yaw = 0.35f;
+    app->cam.yaw = 0.75f; app->cam.pitch = 0.42f; app->cam.distance = 17;
+    app->map.yaw = 0; app->map.pitch = 0.95f; app->map.distance = 115;
+    app->map.fog = true;
+    app->telemetry.fuel_l = 520;
+    app->telemetry.rpm = 650;
+    app->paint_color[0] = 0.08f; app->paint_color[1] = 0.08f; app->paint_color[2] = 0.09f;
+    app->brush = 4;
+    for (int i = 0; i < PAINT_W * PAINT_H; i++) {
+        app->paint[i*4] = 235; app->paint[i*4+1] = 236;
+        app->paint[i*4+2] = 238; app->paint[i*4+3] = 255;
+    }
+    const char *names[CITY_COUNT];
+    for (int i = 0; i < CITY_COUNT; i++) names[i] = kCities[i].name;
+    app->job_count = tools_cargo_market(20261229, names, CITY_COUNT, app->jobs, 10);
+    snprintf(app->archive_status, sizeof(app->archive_status), "Nessun archivio caricato.");
+    snprintf(app->status, sizeof(app->status),
+             "HTool 3D: trascina .obj/.scs, 1-5 cambia tool, C camera, WASD guida.");
 }
 
 int main(int argc, char **argv)
 {
+    const char *screenshot_dir = NULL;
+    const char *open_path = NULL;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--selftest") == 0) return tools_selftest() ? 1 : 0;
+        else if (strcmp(argv[i], "--screenshot-dir") == 0 && i + 1 < argc)
+            screenshot_dir = argv[++i];
+        else open_path = argv[i];
+    }
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
     if (!SDL_Init(SDL_INIT_VIDEO)) {
-        fprintf(stderr, "SDL_Init fallita: %s\n", SDL_GetError());
+        fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
-
     App app;
-    memset(&app, 0, sizeof(app));
-    app.running = true;
-    app.mode = MODE_VIEWER;
-    app.city_from = 1;  /* Milano */
-    app.city_to = 0;    /* Berlino: rotta esempio all'avvio */
-    snprintf(app.archive_status, sizeof(app.archive_status),
-             "Nessun archivio caricato.");
-    snprintf(app.status, sizeof(app.status),
-             "Benvenuto in HTool: trascina un .obj o un .scs, oppure premi 2 per la mappa.");
-
-    app.window = SDL_CreateWindow("HTool - ETS2 Modding Toolkit",
-                                  WINDOW_W, WINDOW_H, SDL_WINDOW_RESIZABLE);
+    app_init_state(&app);
+    app.window = SDL_CreateWindow("HTool - ETS2 Modding Toolkit 3D",
+                                  WINDOW_W, WINDOW_H,
+                                  SDL_WINDOW_RESIZABLE | SDL_WINDOW_OPENGL);
     if (!app.window) {
-        fprintf(stderr, "SDL_CreateWindow fallita: %s\n", SDL_GetError());
-        SDL_Quit();
+        /* Fallback OpenGL ES 3.0 (es. SDL compilata senza GL desktop) */
+        SDL_ClearError();
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+        gl3d_set_es(true);
+        app.window = SDL_CreateWindow("HTool - ETS2 Modding Toolkit 3D",
+                                      WINDOW_W, WINDOW_H,
+                                      SDL_WINDOW_RESIZABLE | SDL_WINDOW_OPENGL);
+    }
+    if (!app.window) {
+        fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError());
         return 1;
     }
-    app.renderer = SDL_CreateRenderer(app.window, NULL);
+    bool gl_ok = gl3d_init(app.window);
+    /* Software renderer for UI: the GL context belongs to the 3D scene,
+     * sharing it with an OpenGL SDL_Renderer corrupts state. */
+    app.renderer = SDL_CreateRenderer(app.window, "software");
+    if (!app.renderer) app.renderer = SDL_CreateRenderer(app.window, NULL);
     if (!app.renderer) {
-        fprintf(stderr, "SDL_CreateRenderer fallita: %s\n", SDL_GetError());
+        fprintf(stderr, "SDL_CreateRenderer: %s\n", SDL_GetError());
+        return 1;
+    }
+    if (!gl_ok)
+        snprintf(app.status, sizeof(app.status),
+                 "OpenGL 3.3 non disponibile: viste 3D disattivate, tools attivi.");
+    scan_mod_folder(&app);
+    if (open_path) open_file(&app, open_path);
+
+    if (screenshot_dir) {
+        static const char *names[5] = {"viewer", "map", "mod", "tools", "paint"};
+        app.telemetry.engine_on = true;
+        for (int i = 0; i < 90; i++) update(&app, 1.0f / 30.0f);
+        app.keys[SDL_SCANCODE_W] = true;
+        for (int mode = 0; mode < 5; mode++) {
+            app.mode = (Mode)mode;
+            app.time_s = 2.5f + mode;
+            frame_draw(&app, false);
+            SDL_Surface *shot = SDL_RenderReadPixels(app.renderer, NULL);
+            char path[1024];
+            snprintf(path, sizeof(path), "%s/htool-%s.png", screenshot_dir, names[mode]);
+            if (shot) {
+                /* convert via tools PNG writer for a real PNG file */
+                SDL_Surface *conv = SDL_ConvertSurface(shot, SDL_PIXELFORMAT_RGBA32);
+                if (conv) {
+                    /* strip pitch padding if any */
+                    if (conv->pitch == conv->w * 4) {
+                        tools_write_png(path, (const unsigned char *)conv->pixels,
+                                        conv->w, conv->h);
+                    } else {
+                        unsigned char *flat = malloc((size_t)conv->w * conv->h * 4);
+                        for (int y = 0; y < conv->h; y++)
+                            memcpy(flat + (size_t)y * conv->w * 4,
+                                   (unsigned char *)conv->pixels + (size_t)y * conv->pitch,
+                                   (size_t)conv->w * 4);
+                        tools_write_png(path, flat, conv->w, conv->h);
+                        free(flat);
+                    }
+                    SDL_DestroySurface(conv);
+                }
+                SDL_DestroySurface(shot);
+                printf("screenshot %s\n", path);
+            } else {
+                fprintf(stderr, "screenshot failed %s: %s\n", path, SDL_GetError());
+            }
+        }
+        gl3d_shutdown();
+        SDL_DestroyRenderer(app.renderer);
         SDL_DestroyWindow(app.window);
         SDL_Quit();
-        return 1;
+        return 0;
     }
 
-    model_build_demo_truck(&app.model);
-    app_reset_view(&app);
-    scan_mod_folder(&app);
-
-    if (argc > 1) app_open_file(&app, argv[1]);
-
-#ifdef __EMSCRIPTEN__
-    emscripten_set_main_loop_arg(app_frame, &app, 0, 1);
-#else
-    while (app.running)
-        app_frame(&app);
-#endif
-
-    model_clear(&app.model);
-    free(g_proj);
+    Uint64 last = SDL_GetTicks();
+    while (app.running) {
+        Uint64 now = SDL_GetTicks();
+        float dt = clampf((now - last) / 1000.0f, 0.001f, 0.05f);
+        last = now;
+        bool clicked = false;
+        SDL_Event e;
+        int w = WINDOW_W, h = WINDOW_H;
+        SDL_GetWindowSize(app.window, &w, &h);
+        while (SDL_PollEvent(&e)) handle_event(&app, &e, w, h, &clicked);
+        update(&app, dt);
+        frame(&app, clicked);
+        SDL_Delay(4);
+    }
+    free(app.obj_verts);
+    free(app.obj_tris);
+    gl3d_shutdown();
     SDL_DestroyRenderer(app.renderer);
     SDL_DestroyWindow(app.window);
     SDL_Quit();
