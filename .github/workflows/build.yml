@@ -105,6 +105,8 @@ jobs:
         run: |
           cp /mingw64/bin/SDL3.dll build/ 2>/dev/null || true
           cp /mingw64/bin/zlib1.dll build/ 2>/dev/null || true
+          cp /mingw64/bin/libz-1.dll build/ 2>/dev/null || true
+          cp /mingw64/bin/libiconv-2.dll build/ 2>/dev/null || true
           cp /mingw64/bin/libwinpthread-1.dll build/ 2>/dev/null || true
           cp /mingw64/bin/libgcc_s_seh-1.dll build/ 2>/dev/null || true
           cp /mingw64/bin/libstdc++-6.dll build/ 2>/dev/null || true
