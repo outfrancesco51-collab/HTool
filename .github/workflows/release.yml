@@ -53,10 +53,19 @@ jobs:
           cp /mingw64/bin/libgcc_s_seh-1.dll build/ 2>/dev/null || true
           cp /mingw64/bin/libstdc++-6.dll build/ 2>/dev/null || true
           export PATH="/mingw64/bin:$PATH"
+          for i in 1 2 3; do
+            for dll in $(ldd build/htool.exe 2>/dev/null | awk '/\/mingw64\/bin\// {print $3}'); do
+              cp "$dll" build/ 2>/dev/null || true
+            done
+          done
+          ls build/*.dll || true
           ldd build/htool.exe || true
           objdump -p build/htool.exe | grep -i "DLL Name" || true
+          set +e
           ./build/htool.exe --selftest; echo "selftest exit=$?"
           cmd //c "build\\htool.exe --selftest & echo cmd-exit=%ERRORLEVEL%"
+          set -e
+          ./build/htool.exe --selftest
           ctest --test-dir build --output-on-failure
 
       # CPack ZIP: exe + SDL3.dll/dipendenze runtime non di sistema
