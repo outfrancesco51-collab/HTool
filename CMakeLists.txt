@@ -122,6 +122,7 @@ add_test(NAME htool-scs-tests COMMAND htool_scs_tests)
 # SO Linux da mettere in bin/win_x64/plugins (o linux_x64/plugins).
 # Header ufficiali SCS SDK 1.17 in src/sdk/include, licenza permissiva
 # con notice in src/sdk/SCS_SDK_LICENSE.txt. C# resta esterno.
+if(NOT EMSCRIPTEN)
 add_library(htool_telemetry MODULE src/sdk/htool_telemetry_plugin.cpp)
 target_include_directories(htool_telemetry PRIVATE src/sdk)
 set_target_properties(htool_telemetry PROPERTIES
@@ -132,6 +133,7 @@ target_compile_options(htool_telemetry PRIVATE
 if(NOT WIN32)
     target_link_libraries(htool_telemetry PRIVATE rt)
 endif()
+endif() # NOT EMSCRIPTEN (plugin SDK nativo, non wasm)
 if(NOT EMSCRIPTEN)
     add_executable(htool_sdk_mock_host tests/sdk_mock_host.cpp)
     target_compile_options(htool_sdk_mock_host PRIVATE
@@ -217,9 +219,11 @@ install(FILES docs/FORMATS.md docs/SCS_WRAPPER.md docs/SCRIPTING_CSHARP.md docs/
         DESTINATION ${HTOOL_DOC_DEST}/docs)
 install(FILES python/htool_ai.py python/requirements.txt
         DESTINATION ${HTOOL_DOC_DEST}/python)
+if(TARGET htool_telemetry)
 install(TARGETS htool_telemetry
         LIBRARY DESTINATION ${HTOOL_DOC_DEST}/sdk-plugin
         RUNTIME DESTINATION ${HTOOL_DOC_DEST}/sdk-plugin)
+endif()
 install(FILES src/sdk/SCS_SDK_LICENSE.txt src/sdk/htool_telemetry_shared.h
         DESTINATION ${HTOOL_DOC_DEST}/sdk-plugin)
 

@@ -66,7 +66,11 @@ static SCSAPI_RESULT mock_reg_device(const scs_input_device_t *dev) {
 int main(int argc, char **argv) {
     if (argc < 2) { std::printf("usage: %s <plugin>\n", argv[0]); return 2; }
     std::string shm_file = "/tmp/htool-telemetry-mock.bin";
+#ifdef _WIN32
+    _putenv_s("HTOOL_TELEMETRY_FILE", shm_file.c_str());
+#else
     setenv("HTOOL_TELEMETRY_FILE", shm_file.c_str(), 1);
+#endif
 #ifndef _WIN32
     void *lib = dlopen(argv[1], RTLD_NOW);
     if (!lib) { std::printf("dlopen: %s\n", dlerror()); return 1; }
