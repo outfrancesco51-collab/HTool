@@ -110,7 +110,9 @@ jobs:
           cp /mingw64/bin/libstdc++-6.dll build/ 2>/dev/null || true
           export PATH="/mingw64/bin:$PATH"
           ldd build/htool.exe || true
-          ./build/htool.exe --selftest
+          objdump -p build/htool.exe | grep -i "DLL Name" || true
+          ./build/htool.exe --selftest; echo "selftest exit=$?"
+          cmd //c "build\\htool.exe --selftest & echo cmd-exit=%ERRORLEVEL%"
           ctest --test-dir build --output-on-failure
 
       - name: Upload Windows artifact
