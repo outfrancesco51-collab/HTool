@@ -1,0 +1,33 @@
+HTool 2.0.0 - pacchetto progetto fase 2 (preparato localmente, NON pushato)
+Repository prevista: outfrancesco51-collab/HTool (pubblica)
+
+CONTENUTO
+------------------------------------------------------------------------
+Core parser ETS2 C++20 (src/core/), UI SDL3 6 viste, renderer OpenGL
+3.3 (src/gl3d.c) e backend Direct3D 12 nativo Windows (src/render/,
+offscreen+readback dichiarato, swapchain predisposto), release CPack
+ZIP Windows / TGZ Linux, docs FORMATS/RENDERER_DX12/RELEASE_NOTES/
+THIRD_PARTY_LICENSES, assistente Python.
+
+WORKFLOW (fuori dal manifest snapshot, commit via web editor GitHub)
+------------------------------------------------------------------------
+.github/workflows/build.yml    CI Linux/Windows(DX12+selftest)/Web
+.github/workflows/release.yml  tag v*: pacchetti + SHA256 + Release
+
+SCREENSHOT (PNG binari fuori dal manifest, upload via web)
+------------------------------------------------------------------------
+docs/screenshots/htool-*.png   8 viste; browser/ispettore rigenerati
+                               fase 2 (UI renderer). viewer/mappa
+                               locali sono NERE (ambiente senza
+                               GL/EGL): NON caricarle. Dal 29/12
+                               --screenshot-dir senza renderer 3D
+                               esce con errore e non scrive PNG;
+                               la CI Linux genera screenshot veri
+                               (Xvfb+llvmpipe) come artifact
+                               htool-screenshots da cui sostituirle.
+
+LIMITI DICHIARATI
+------------------------------------------------------------------------
+DX12 non verificato su Windows/RTX 4060: serve CI Windows + test
+utente con log [dx12]. HashFS v2, SII binario/cifrato, geometria PMG
+non supportati (docs/FORMATS.md). Nessun asset SCS.

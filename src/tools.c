@@ -1,5 +1,6 @@
 /* HTool tools suite implementation. Original code; estimates declared. */
 #include "tools.h"
+#include "core/htool_core.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -107,44 +108,37 @@ static unsigned char *read_file(const char *path, long *out_size)
 }
 bool tools_manifest_from_archive(const char *path, ManifestInfo *out, bool *deflated)
 {
+    /* Via htool_core: ZIP STORE/DEFLATE and HashFS v1, real SII parser. */
     memset(out, 0, sizeof(*out));
-    if (deflated) *deflated = false;
-    long size = 0;
-    unsigned char *buf = read_file(path, &size);
-    if (!buf) return false;
+    if (deflated) *deflated = false; /* deflate now supported via core */
+    ht_archive *arc = ht_archive_open_path(path);
+    if (!arc) return false;
+    ht_buffer buf = {NULL, 0};
     bool found = false;
-    size_t pos = 0;
-    while (pos + 30 <= (size_t)size) {
-        if (!(buf[pos] == 'P' && buf[pos+1] == 'K' && buf[pos+2] == 3 && buf[pos+3] == 4))
-            break;
-        uint16_t method = rd16(buf + pos + 8);
-        uint32_t comp = rd32(buf + pos + 18);
-        uint16_t nlen = rd16(buf + pos + 26);
-        uint16_t elen = rd16(buf + pos + 28);
-        if (pos + 30 + nlen > (size_t)size) break;
-        char name[512];
-        size_t cn = nlen < sizeof(name) - 1 ? nlen : sizeof(name) - 1;
-        memcpy(name, buf + pos + 30, cn);
-        name[cn] = 0;
-        size_t data = pos + 30 + nlen + elen;
-        if (suffix_ci(name, "manifest.sii")) {
-            if (method == 0 && data + comp <= (size_t)size) {
-                char *text = malloc(comp + 1);
-                if (text) {
-                    memcpy(text, buf + data, comp);
-                    text[comp] = 0;
-                    found = tools_parse_manifest(text, out);
-                    free(text);
-                }
-            } else if (deflated) {
-                *deflated = true;
+    if (ht_archive_read_path(arc, "manifest.sii", &buf) == HT_OK) {
+        ht_sii_doc *doc = ht_sii_parse((const char *)buf.data, buf.len,
+                                       "manifest.sii", NULL, NULL);
+        if (doc) {
+            for (int u = 0; u < ht_sii_unit_count(doc); u++) {
+                const char *v;
+                if ((v = ht_sii_get(doc, u, "display_name")))
+                    copy_str(out->display_name, sizeof(out->display_name), v);
+                if ((v = ht_sii_get(doc, u, "author")))
+                    copy_str(out->author, sizeof(out->author), v);
+                if ((v = ht_sii_get(doc, u, "category")))
+                    copy_str(out->category, sizeof(out->category), v);
+                if ((v = ht_sii_get(doc, u, "package_version")) ||
+                    (v = ht_sii_get(doc, u, "version")))
+                    copy_str(out->version, sizeof(out->version), v);
             }
-            break;
+            out->parsed = out->display_name[0] || out->author[0] ||
+                          out->category[0] || out->version[0];
+            found = out->parsed;
+            ht_sii_free(doc);
         }
-        if (comp == 0 && rd16(buf + pos + 6) & 0x08) break;
-        pos = data + comp;
+        ht_buffer_free(&buf);
     }
-    free(buf);
+    ht_archive_close(arc);
     return found;
 }
 
