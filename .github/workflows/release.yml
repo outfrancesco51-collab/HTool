@@ -1,0 +1,140 @@
+name: Release HTool (Windows ZIP / Linux TGZ)
+
+# Pubblica una GitHub Release a ogni tag v* (es. v2.0.0):
+# pacchetto Windows ZIP con backend DX12 + SDL3.dll e dipendenze
+# runtime, pacchetto Linux TGZ, checksum SHA256, note italiane da
+# docs/RELEASE_NOTES.md. Nessun asset SCS nei pacchetti.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Pacchetto Windows x64 (DX12)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 / MinGW
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-SDL3
+            mingw-w64-x86_64-zlib
+
+      - name: Configure e build (DX12 attivo)
+        shell: msys2 {0}
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DHTOOL_RENDERER_DX12=ON
+          cmake --build build
+          test -f build/htool.exe
+          ldd build/htool.exe || true
+
+      # Selftest prima del pacchetto: su runner senza GPU discreta il
+      # log [dx12] dichiara l'adapter WARP; la prova RTX e' dell'utente.
+      - name: Selftest Windows (DX12 headless)
+        shell: msys2 {0}
+        run: |
+          cp /mingw64/bin/SDL3.dll build/ 2>/dev/null || true
+          cp /mingw64/bin/zlib1.dll build/ 2>/dev/null || true
+          ./build/htool.exe --selftest
+          ctest --test-dir build --output-on-failure
+
+      # CPack ZIP: exe + SDL3.dll/dipendenze runtime non di sistema
+      # (RUNTIME_DEPENDENCIES) + README/LICENSE/docs/licenze terze.
+      - name: Pacchetto CPack ZIP
+        shell: msys2 {0}
+        run: |
+          cd build
+          cpack -G ZIP
+          ls -lh HTool-*-windows-x64.zip
+          unzip -l HTool-*-windows-x64.zip
+
+      - name: Upload pacchetto Windows
+        uses: actions/upload-artifact@v4
+        with:
+          name: htool-release-windows
+          path: build/HTool-*-windows-x64.zip
+          if-no-files-found: error
+
+  build-linux:
+    name: Pacchetto Linux x64
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build \
+            libasound2-dev libx11-dev libxrandr-dev libxi-dev \
+            libgl1-mesa-dev libglu1-mesa-dev libxcursor-dev \
+            libxinerama-dev libwayland-dev libxkbcommon-dev zlib1g-dev
+
+      - name: Configure e build
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+
+      - name: Selftest + ctest
+        run: |
+          ./build/htool --selftest
+          ctest --test-dir build --output-on-failure
+
+      - name: Pacchetto CPack TGZ
+        run: |
+          cd build
+          cpack -G TGZ
+          ls -lh HTool-*-linux-x64.tar.gz
+          tar tzf HTool-*-linux-x64.tar.gz
+
+      - name: Upload pacchetto Linux
+        uses: actions/upload-artifact@v4
+        with:
+          name: htool-release-linux
+          path: build/HTool-*-linux-x64.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: GitHub Release con checksum
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (note di release)
+        uses: actions/checkout@v4
+
+      - name: Download pacchetti
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksum SHA256
+        run: |
+          cd dist
+          ls -lh
+          sha256sum HTool-*-windows-x64.zip HTool-*-linux-x64.tar.gz \
+            > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Pubblica Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: HTool ${{ github.ref_name }}
+          body_path: docs/RELEASE_NOTES.md
+          files: |
+            dist/HTool-*-windows-x64.zip
+            dist/HTool-*-linux-x64.tar.gz
+            dist/SHA256SUMS.txt
+          fail_on_unmatched_files: true
