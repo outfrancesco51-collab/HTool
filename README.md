@@ -20,8 +20,19 @@ in **Python** (Unsloth + Qwen).
 > (`src/core/`, API C stabile): ZIP `.scs` STORE/DEFLATE, HashFS v1 in
 > sola lettura, SII/SUI testuale completo, `.mat`/TOBJ testuali, DDS
 > legacy/DX10 con decode BC1/BC3, indice `def/`, settori mappa e
-> diagnostica PMD/PMG/PPD. Restano **non supportati e dichiarati**:
-> HashFS v2, SII binario/cifrato (nessun bypass), geometria PMG
+> diagnostica PMD/PMG/PPD. > **Archivi `.scs` veri**: magic `PK\x03\x04` = ZIP mod letto nativo;
+> `SCS#` = HashFS ufficiale: v1 nativo in sola lettura, **v2 estratto
+> davvero con tool esterno fornito da te** (Extractor open-source
+> GPL-2.0 o `scs_packer` ufficiale SCS) in cache sandbox con overlay
+> VFS — senza tool la UI lo dichiara, nessun bypass
+> ([docs/SCS_WRAPPER.md](docs/SCS_WRAPPER.md)). **Plugin nativo SCS SDK
+> C/C++** (Telemetry + Input, DLL/SO in `bin/win_x64/plugins`, shared
+> memory verso HTool e client C#) in
+> [docs/SCS_SDK_PLUGIN.md](docs/SCS_SDK_PLUGIN.md); **scripting C#
+> esterno** (mai dentro il gioco) in
+> [docs/SCRIPTING_CSHARP.md](docs/SCRIPTING_CSHARP.md).
+> Restano **non supportati e dichiarati**:
+> SII binario/cifrato (nessun bypass), geometria PMG
 > (fallback procedurale), settori reali da validare sui file
 > dell'utente. Tabella completa e fonti in
 > [docs/FORMATS.md](docs/FORMATS.md). Camion, mappa e asset restano
@@ -71,7 +82,7 @@ in **Python** (Unsloth + Qwen).
 - Attiva/disattiva, **ordine di caricamento** con priorità, **rilevamento
   conflitti** (stessa categoria/nome), **profili** salva/carica
 - Scanner archivio: elenco voci ZIP, statistiche tipi file, drag & drop
-- Archivi HashFS v2 segnalati come non supportati, senza crash
+- Archivi HashFS v2: estrazione via tool esterno utente (Extractor/scs_packer) con cache sandbox; senza tool, stato dichiarato nel menu avanzato (F2 estrai, F5 probe tool)
 
 ### 4 — Tools ETS2
 - **Telemetria simulata**: velocità, RPM, marce 12 rapporti, carburante,

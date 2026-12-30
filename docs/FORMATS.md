@@ -11,7 +11,7 @@ con un errore preciso, mai aggirati.
 |---|---|---|
 | ZIP `.scs`/`.zip` STORE+DEFLATE | ✅ completo | central directory, ZIP64 base, CRC, zip-slip, limiti anti-bomb; DEFLATE richiede zlib (fallback dichiarato senza) |
 | HashFS v1 (`SCS#` v1 `CITY`) | ⚠️ parziale, sola lettura | layout community-documentato sotto; percorsi recuperati dai listing di directory, voci orfane dichiarate come `<hash:…>` |
-| HashFS v2 | ⛔ rilevato, non supportato | usa `scs_packer` ufficiale o una cartella estratta |
+| HashFS v2 | ⚠️ via tool esterno utente | rilevato dal magic `SCS#` v2; estrazione reale con Extractor (GPL-2.0) o `scs_packer` ufficiale forniti dall'utente, cache sandbox + overlay VFS; senza tool è dichiarato assente, nessun bypass — vedi [SCS_WRAPPER.md](SCS_WRAPPER.md) |
 | SII/SUI testuale (`SiiNunit`) | ✅ completo generico | unit, attributi, array `[]`/`[i]`, stringhe con escape, numeri, bool, token, tuple, blocchi annidati, commenti `#`/`//`, `@include` con anti-ciclo e limite profondità |
 | SII binario/cifrato (`ScsC`/`BSII`) | ⛔ rilevato, non supportato | nessun bypass/chiave; aprilo in forma testuale |
 | Indice `def/` | ✅ | `def ricorsivo .sii` inclusi multi-file `def/<base>.<mod>.sii`; classi city/country/model/prefab/road_look e generiche; `@include` risolto nel VFS |

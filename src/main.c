@@ -5,7 +5,8 @@
  * procedural
  * truck + workshop, 3D Europe map visualizer, mod manager, ETS2 tools
  * suite, paintjob editor. No proprietary SCS assets: everything original.
- * PMD/PMG, map sectors and hashed .scs remain unsupported (see README).
+ * .SCS ZIP/HashFS v1 native, HashFS v2 via external tool; SDK plugin
+ * C/C++ telemetry/input + external C# scripting (see docs).
  *
  * Uso: htool [modello.obj|archivio.scs|cartella gioco] [--selftest]
  *      htool --renderer=auto|gl|dx12   (auto: DX12 su Windows, poi OpenGL)
@@ -13,11 +14,14 @@
  *      htool --screenshot-fixture DIR (QA: browser/ispettore/mappa fixture)
  *      htool --demo-fixture         (browser con fixture sintetica originale)
  */
+#define SDL_MAIN_HANDLED 1
 #include <SDL3/SDL.h>
 #include "gl3d.h"
 #include "render/renderer_dx12.hpp"
 #include "tools.h"
 #include "core/htool_core.h"
+#include "scs/scs_wrapper.h"
+#include "menu/advanced_menu.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -110,6 +114,8 @@ typedef struct {
     bool painting;
     /* browser / ispettore (htool_core) */
     ht_vfs *vfs;
+    ht_advanced_menu *adv_menu;
+    char adv_menu_text[4096];
     ht_def_index *def_index;
     int def_errors;
     struct BrowserEntry { char name[1024]; uint64_t size; char source[512]; }
@@ -554,9 +560,25 @@ static bool browser_open_path(App *app, const char *path)
     bool is_dir = SDL_GetPathInfo(path, &info) &&
                   info.type == SDL_PATHTYPE_DIRECTORY;
     if (!app->vfs) app->vfs = ht_vfs_create();
+    if (!app->adv_menu) app->adv_menu = ht_menu_create();
+    ht_menu_set_archive(app->adv_menu, path, ".");
     int rc;
     if (is_dir) rc = ht_vfs_add_folder(app->vfs, path, 4);
-    else rc = ht_vfs_add_archive(app->vfs, path);
+    else {
+        /* .SCS wrapper: ZIP/HashFS v1 native extraction to cache,
+         * HashFS v2 via external Extractor/scs_packer; overlay the
+         * extracted tree in the VFS. Fallback: direct archive reader. */
+        ht_scs_config cfg;
+        memset(&cfg, 0, sizeof(cfg));
+        ht_scs_extract_result res;
+        if (ht_scs_extract(path, &cfg, ".", &res) == 0) {
+            browser_log(app, "wrapper .SCS: %s", res.log);
+            rc = ht_vfs_add_folder(app->vfs, res.extracted_dir, 4);
+        } else {
+            browser_log(app, "wrapper .SCS: %s", ht_last_error());
+            rc = ht_vfs_add_archive(app->vfs, path);
+        }
+    }
     if (rc != HT_OK) {
         browser_log(app, "apertura %s fallita: %s", path, ht_last_error());
         snprintf(app->status, sizeof(app->status), "Browser: %.480s",
@@ -1656,6 +1678,11 @@ static void draw_browser(App *app, int w, int h, bool clicked)
                "Mappa settori reali", false, clicked))
         app->mode = MODE_MAP;
     y += 50;
+    if (!app->adv_menu) app->adv_menu = ht_menu_create();
+    ht_menu_render(app->adv_menu, app->adv_menu_text,
+                   sizeof(app->adv_menu_text));
+    draw_text_lines(app, ix + 16, y, 36, 11, app->adv_menu_text);
+    y += 11 * 16 + 8;
     text(app, ix + 16, y, col_text(app), "LOG PARSER");
     y += 20;
     draw_text_lines(app, ix + 16, y, 42,
@@ -1713,7 +1740,8 @@ static void draw_help(App *app, int w, int h)
         "Ctrl+K ............. Ricerca globale (Tools)",
         "Drag & drop ........ .obj, .scs/.zip, cartella gioco, file ETS2 singoli",
         "H / ESC ............ Aiuto / esci", "",
-        "Browser: ZIP/HashFS v1, SII, MAT/TOBJ/DDS reali; PMG/settori parziali dichiarati.",
+        "Browser: .SCS ZIP/HashFS v1 nativi, v2 via Extractor/scs_packer; F2 estrai, F3/F4 C#, F5 tool.",
+        "Plugin SDK C/C++ in bin/win_x64/plugins; C# solo esterno. sdk reinit/reload/unload in gioco.",
         "Stime economia/benchmark/telemetria: simulate e dichiarate.",
     };
     for (size_t i = 0; i < sizeof(lines)/sizeof(lines[0]); i++)
@@ -1802,6 +1830,37 @@ static void handle_event(App *app, const SDL_Event *e, int w, int h, bool *click
         case SDLK_4: app->mode = MODE_TOOLS; break;
         case SDLK_5: app->mode = MODE_PAINT; break;
         case SDLK_6: app->mode = MODE_BROWSER; break;
+        case SDLK_F2: case SDLK_F3: case SDLK_F4: case SDLK_F5:
+            if (app->mode == MODE_BROWSER) {
+                if (!app->adv_menu) app->adv_menu = ht_menu_create();
+                char out[2048];
+                int action = e->key.key == SDLK_F2 ? HT_MENU_ACTION_EXTRACT
+                           : e->key.key == SDLK_F3 ? HT_MENU_ACTION_RUN_SCRIPT
+                           : e->key.key == SDLK_F4 ? HT_MENU_ACTION_TRANSLATE_DEF
+                                                   : HT_MENU_ACTION_PROBE_TOOLS;
+                const char *arg = NULL;
+                char sel_path[1200];
+                if (action == HT_MENU_ACTION_TRANSLATE_DEF &&
+                    app->b_selected >= 0 && app->b_selected < app->b_count) {
+                    snprintf(sel_path, sizeof(sel_path), "%s/%s",
+                             ht_menu_extracted_dir(app->adv_menu),
+                             app->b_entries[app->b_selected].name);
+                    arg = sel_path;
+                }
+                int rc = ht_menu_execute(app->adv_menu, action, arg,
+                                         out, sizeof(out));
+                browser_log(app, "menu F%d rc=%d: %s",
+                            (int)(e->key.key - SDLK_F1) + 1, rc, out);
+                snprintf(app->status, sizeof(app->status), "%.480s", out);
+                if (action == HT_MENU_ACTION_EXTRACT && rc == 0 &&
+                    ht_menu_extracted_dir(app->adv_menu)[0]) {
+                    if (!app->vfs) app->vfs = ht_vfs_create();
+                    ht_vfs_add_folder(app->vfs,
+                                      ht_menu_extracted_dir(app->adv_menu), 4);
+                    browser_after_open(app, app->b_root);
+                }
+            }
+            break;
         case SDLK_H: app->show_help = !app->show_help; break;
         case SDLK_C: app->cam.mode = (app->cam.mode + 1) % 3; break;
         case SDLK_L: app->scene.headlights = !app->scene.headlights; break;
@@ -1937,6 +1996,10 @@ static void app_init_state(App *app)
 
 int main(int argc, char **argv)
 {
+    /* Diagnostica loader Windows: output immediato anche se il processo
+       muore subito dopo (exit 127 senza output in CI run #4/#5). */
+    setvbuf(stdout, NULL, _IONBF, 0);
+    setvbuf(stderr, NULL, _IONBF, 0);
     const char *screenshot_dir = NULL;
     const char *screenshot_fixture_dir = NULL;
     bool want_demo = false;
@@ -1950,6 +2013,7 @@ int main(int argc, char **argv)
     }
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--selftest") == 0) {
+            printf("[htool] selftest start (entry point OK)\n");
             int fails = tools_selftest() + ht_selftest() + dx12_selftest();
             printf("selftest totale: %d failures\n", fails);
             return fails ? 1 : 0;

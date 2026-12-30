@@ -47,8 +47,10 @@ find_package(ZLIB QUIET)
 add_library(htool_core STATIC
     src/core/core_text.cpp
     src/core/core_archive.cpp
-    src/core/core_sector.cpp)
-target_include_directories(htool_core PUBLIC src/core)
+    src/core/core_sector.cpp
+    src/scs/scs_wrapper.cpp
+    src/menu/advanced_menu.cpp)
+target_include_directories(htool_core PUBLIC src/core src/scs src/menu)
 if(ZLIB_FOUND)
     target_compile_definitions(htool_core PUBLIC HT_HAS_ZLIB=1)
     target_link_libraries(htool_core PUBLIC ZLIB::ZLIB)
@@ -109,6 +111,54 @@ target_compile_options(htool_core_tests PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra>
     $<$<CXX_COMPILER_ID:MSVC>:/W4>)
 add_test(NAME htool-core-tests COMMAND htool_core_tests)
+add_executable(htool_scs_tests tests/scs_tests.cpp)
+target_link_libraries(htool_scs_tests PRIVATE htool_core)
+target_compile_options(htool_scs_tests PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra>
+    $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+add_test(NAME htool-scs-tests COMMAND htool_scs_tests)
+
+# Plugin nativo SCS SDK C/C++ (Telemetry + Input API): DLL Windows /
+# SO Linux da mettere in bin/win_x64/plugins (o linux_x64/plugins).
+# Header ufficiali SCS SDK 1.17 in src/sdk/include, licenza permissiva
+# con notice in src/sdk/SCS_SDK_LICENSE.txt. C# resta esterno.
+add_library(htool_telemetry MODULE src/sdk/htool_telemetry_plugin.cpp)
+target_include_directories(htool_telemetry PRIVATE src/sdk)
+set_target_properties(htool_telemetry PROPERTIES
+    OUTPUT_NAME htool_telemetry PREFIX "")
+target_compile_options(htool_telemetry PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra>
+    $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+if(NOT WIN32)
+    target_link_libraries(htool_telemetry PRIVATE rt)
+endif()
+if(NOT EMSCRIPTEN)
+    add_executable(htool_sdk_mock_host tests/sdk_mock_host.cpp)
+    target_compile_options(htool_sdk_mock_host PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra>
+        $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+    if(NOT WIN32)
+        target_link_libraries(htool_sdk_mock_host PRIVATE dl)
+        add_test(NAME htool-sdk-mock-host
+                 COMMAND htool_sdk_mock_host $<TARGET_FILE:htool_telemetry>)
+    endif()
+endif()
+
+# C# scripting (src/scripting): build opzionale solo con .NET SDK.
+# Senza SDK il resto di HTool compila e il menu dichiara C# assente.
+find_program(HTOOL_DOTNET dotnet)
+option(HTOOL_BUILD_SCRIPTING "Build C# scripting host (richiede .NET SDK 8)" ON)
+if(HTOOL_BUILD_SCRIPTING AND HTOOL_DOTNET AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/scripting/HTool.ScriptHost/HTool.ScriptHost.csproj)
+    add_custom_target(htool_scripting ALL
+        COMMAND ${HTOOL_DOTNET} publish
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/scripting/HTool.ScriptHost/HTool.ScriptHost.csproj
+                -c Release -o ${CMAKE_CURRENT_BINARY_DIR}/scripting
+        COMMENT "Build host scripting C# HTool.ScriptHost"
+        VERBATIM)
+    message(STATUS "Scripting C#: dotnet trovato, host incluso nella build")
+else()
+    message(STATUS "Scripting C#: dotnet/host assente, dichiarato non incluso")
+endif()
 
 target_compile_options(htool PRIVATE
     $<$<C_COMPILER_ID:GNU,Clang>:-Wall -Wextra>
@@ -162,11 +212,16 @@ else()
     install(TARGETS htool RUNTIME DESTINATION bin)
 endif()
 install(FILES README.md LICENSE DESTINATION ${HTOOL_DOC_DEST})
-install(FILES docs/FORMATS.md docs/RENDERER_DX12.md docs/RELEASE_NOTES.md
+install(FILES docs/FORMATS.md docs/SCS_WRAPPER.md docs/SCRIPTING_CSHARP.md docs/SCS_SDK_PLUGIN.md docs/RENDERER_DX12.md docs/RELEASE_NOTES.md
               docs/THIRD_PARTY_LICENSES.md
         DESTINATION ${HTOOL_DOC_DEST}/docs)
 install(FILES python/htool_ai.py python/requirements.txt
         DESTINATION ${HTOOL_DOC_DEST}/python)
+install(TARGETS htool_telemetry
+        LIBRARY DESTINATION ${HTOOL_DOC_DEST}/sdk-plugin
+        RUNTIME DESTINATION ${HTOOL_DOC_DEST}/sdk-plugin)
+install(FILES src/sdk/SCS_SDK_LICENSE.txt src/sdk/htool_telemetry_shared.h
+        DESTINATION ${HTOOL_DOC_DEST}/sdk-plugin)
 
 set(CPACK_PACKAGE_NAME HTool)
 set(CPACK_PACKAGE_VENDOR "outfrancesco51-collab")
@@ -183,3 +238,19 @@ else()
     set(CPACK_GENERATOR TGZ)
 endif()
 include(CPack)
+
+# MinGW: runtime statico per exe e DLL plugin (il plugin vive in
+# bin/win_x64/plugins del gioco: nessuna DLL MinGW accanto, exit 127
+# da libwinpthread/libgcc/libstdc++ mancanti va evitato alla radice).
+if(MINGW)
+  foreach(_t htool htool_telemetry)
+    if(TARGET ${_t})
+      target_link_options(${_t} PRIVATE -static-libgcc -static-libstdc++
+        -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic)
+      if(_t STREQUAL "htool")
+        # Console subsystem: selftest/log visibili, niente WinMain/SDLmain.
+        target_link_options(${_t} PRIVATE -Wl,--subsystem,console)
+      endif()
+    endif()
+  endforeach()
+endif()

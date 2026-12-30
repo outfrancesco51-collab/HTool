@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>HTool.Scripting</RootNamespace>
+    <AssemblyName>HTool.Scripting</AssemblyName>
+    <Description>Original C# scripting API for HTool: SCS archives, SII/def translation, 3D transforms, map sectors, materials.</Description>
+    <!-- No external NuGet packages: BCL only, so restore works offline. -->
+  </PropertyGroup>
+</Project>

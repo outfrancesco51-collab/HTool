@@ -39,8 +39,32 @@ affiliato a SCS Software.
   `.mat`/TOBJ testuali, DDS legacy/DX10 con decode BC1/BC3, indice
   `def/`, settori mappa, diagnostica PMD/PMG/PPD. Dettagli e limiti
   in [FORMATS.md](FORMATS.md).
-- Non supportati e dichiarati: HashFS v2, SII binario/cifrato (nessun
-  bypass), geometria PMG (fallback procedurale).
+- Non supportati e dichiarati: SII binario/cifrato (nessun bypass),
+  geometria PMG (fallback procedurale). HashFS v2 solo via tool esterno utente.
+
+## Espansione .SCS + SDK + C# (inclusa in 2.0.0)
+
+- **Wrapper .SCS** (`src/scs/`, API C + C++): magic `PK\x03\x04` ZIP
+  nativo, `SCS#` HashFS v1 nativo sola lettura, HashFS v2 estratto con
+  tool esterno fornito dall'utente (Extractor GPL-2.0 o `scs_packer`
+  ufficiale, mai ridistribuiti), cache sandbox con SHA-256, anti
+  zip-slip/anti-bomb, overlay VFS, menu avanzato C++ nel Browser
+  (F2 estrai, F3 script C#, F4 traduci def, F5 probe tool).
+  Dettagli: [SCS_WRAPPER.md](SCS_WRAPPER.md).
+- **Plugin nativo SCS SDK 1.17** (`src/sdk/`, header ufficiali con
+  licenza SCS inclusa): Telemetry + Input API, canali
+  placement/velocità/navigazione, config camion/rimorchio/job, shared
+  memory `Local\HToolTelemetry` / `/htool-telemetry`. Installazione in
+  `bin/win_x64/plugins` solo con conferma. Device Input per ora
+  neutro (dichiarato). Dettagli: [SCS_SDK_PLUGIN.md](SCS_SDK_PLUGIN.md).
+- **Scripting C# esterno** (`src/scripting/`, net8.0): classi
+  ScsArchive/VirtualFileSystem/SiiDocument/DefTranslator/Transform3D/
+  SceneGraph/TelemetryClient, host separato per script utente `.cs`,
+  esempi ListScs/TranslateVehicle/RotateNode. Richiede .NET 8 runtime;
+  senza, lo scripting è dichiarato assente.
+  Dettagli: [SCRIPTING_CSHARP.md](SCRIPTING_CSHARP.md).
+- Sul tuo PC servono: Extractor o scs_packer per HashFS v2, .NET 8 per
+  il C#, ETS2/ATS per provare plugin e telemetria live.
 
 ## Avvio
 

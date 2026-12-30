@@ -33,6 +33,28 @@ Direct3D 12 (`d3d12.dll`), DXGI (`dxgi.dll`), compilatore HLSL
 sistema operativo Microsoft, usati a runtime e **non** inclusi nei
 pacchetti HTool.
 
+## SCS SDK 1.17 (header ufficiali)
+
+- Copyright (c) 2016 SCS Software.
+- Licenza permissiva stile MIT inclusa in `src/sdk/SCS_SDK_LICENSE.txt`:
+  uso, copia, modifica, pubblicazione e ridistribuzione consentiti con
+  avviso di copyright e permesso inclusi; nessuna garanzia.
+- Gli header in `src/sdk/include/` sono vendorizzati sotto questa
+  licenza; il codice del plugin HTool è originale MIT.
+
+## Tool esterni NON inclusi (forniti dall'utente)
+
+- **Extractor** (github.com/sk-zk/Extractor): GPL-2.0. HTool lo invoca
+  come processo separato se l'utente lo installa; non è incluso né
+  ridistribuito nei pacchetti HTool.
+- **scs_packer** ufficiale SCS Software: proprietà SCS, da scaricare
+  dai canali ufficiali; HTool lo invoca soltanto, mai ridistribuito.
+- **7-Zip / unzip / tar**: fallback opzionali di sistema per gli ZIP,
+  invocati come processi esterni, non inclusi.
+- **.NET 8** (Microsoft, MIT): runtime/SDK richiesto per lo scripting
+  C# esterno; non incluso nei pacchetti, da installare da
+  https://dotnet.microsoft.com.
+
 ## Contenuti
 
 Camion, mappa, fixture di demo e tutti gli asset grafici sono
